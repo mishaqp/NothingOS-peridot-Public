@@ -1,0 +1,7 @@
+*.img
+*.bin
+*.zip
+*.payload
+firmware/
+output/
+__pycache__/
