@@ -52,13 +52,14 @@ def parse_rc(raw, result):
                 result["unresolved"] += 1
                 continue
             current = {"name": args[0], "executable": args[1], "interfaces": [],
-                       "override": False, "critical": args[0] in CORE,
+                       "override": False, "critical": args[0] in CORE, "failure_actions": [],
                        "classes": ["default"], "disabled": False}
             result["services"].append(current)
             reference(result, "executable", args[1])
         if current:
             if command in ("critical", "reboot_on_failure"):
                 current["critical"] = True
+                current["failure_actions"].append(command)
             if command in ("override", "disabled"):
                 current[command] = True
             if command == "class" and args:
@@ -73,7 +74,7 @@ def parse_rc(raw, result):
             command, *args = args
         if command == "setprop" and args and args[0].startswith("ctl."):
             command, args = args[0][4:], args[1:]
-        if command in ("start", "restart", "enable", "exec_start") and args and SAFE.fullmatch(args[0]):
+        if command in ("start", "restart", "exec_start") and args and SAFE.fullmatch(args[0]):
             result["starts"].append(args[0])
         if command == "class_start" and args and SAFE.fullmatch(args[0]):
             result["class_starts"].append(args[0])
@@ -81,6 +82,8 @@ def parse_rc(raw, result):
             reference(result, "service", args[0])
         if command in ("interface_start", "interface_restart", "interface_stop") and args:
             reference(result, "interface", args[0])
+            if command != "interface_stop" and INTERFACE.fullmatch(args[0]):
+                result["interface_starts"].append(args[0])
         for arg in args:
             path = arg.split("=", 1)[-1]
             if "/seccomp" in path and path.endswith(".policy"):
@@ -91,7 +94,7 @@ def scan(image: Path, part: str) -> dict:
     if part not in PARTITIONS:
         raise ValueError("unexpected init partition")
     reader = Reader(image)
-    result = {"services": [], "refs": [], "starts": [], "class_starts": [],
+    result = {"services": [], "refs": [], "starts": [], "interface_starts": [], "class_starts": [],
               "unresolved": 0, "files": [],
               "scripts": 0, "unreadable": 0, "listed": []}
     # System-as-root aliases must never turn one declaration into a duplicate.
@@ -195,8 +198,10 @@ def compare(base: dict, donor: dict) -> dict:
     def start_targets(parts):
         commands = {name for report in parts.values() for name in report["starts"]}
         classes = {name for report in parts.values() for name in report["class_starts"]}
+        by_interface = {key for report in parts.values() for key in report["interface_starts"]}
         return commands | {item["name"] for part in HARDWARE for item in parts[part]["services"]
-                           if not item["disabled"] and classes.intersection(item["classes"])}
+                           if by_interface.intersection(item["interfaces"]) or
+                           (not item["disabled"] and classes.intersection(item["classes"]))}
 
     triggered = start_targets(mixed)
     examples["hardware_trigger_lost"] = (hardware & start_targets(base)) - triggered
@@ -209,7 +214,10 @@ def compare(base: dict, donor: dict) -> dict:
     counts["unresolved_refs"] = sum(r["unresolved"] for r in mixed.values())
     counts["unreadable_inputs"] = sum(r["unreadable"] for r in mixed.values())
     examples["critical_lost"] = critical(before) - services.keys()
-    examples["critical_flag_removed"] = (critical(before) & services.keys()) - critical(after)
+    def actions(view, name):
+        return {action for _, item in view[0][name] for action in item["failure_actions"]}
+    examples["critical_flag_removed"] = {name for name in critical(before) & services.keys()
+                                         if actions(before, name) - actions(after, name)}
     examples["critical_executable_unseen"] = (unavailable(after, PARTITIONS, True)
                                                - unavailable(before, PARTITIONS, True))
     examples["hardware_binary_lost"] = unavailable(after, HARDWARE) - unavailable(before, HARDWARE)

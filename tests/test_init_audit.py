@@ -114,3 +114,15 @@ class InitAuditTests(unittest.TestCase):
         counts, _ = compare(base, donor, hw)
         self.assertEqual(counts["hardware_trigger_lost"], 1)
         self.assertEqual(counts["hardware_with_start_trigger"], 1)
+
+    def test_explicit_critical_is_distinct_from_core_priority(self):
+        rc = b"service zygote /system/bin/app_process64\n"
+        counts, _ = compare({"/etc/init/a.rc": rc + b"    critical\n"}, {"/etc/init/a.rc": rc})
+        self.assertEqual(counts["critical_flag_removed"], 1)
+
+    def test_interface_starts_count_and_enable_alone_is_inconclusive(self):
+        hw = {"/etc/init/fp.rc": b"service fp /vendor/bin/fp\n    interface aidl hw.IFp/default\n"}
+        old = {"/etc/init/a.rc": b"on boot\n    interface_start aidl/hw.IFp/default\n"}
+        new = {"/etc/init/a.rc": b"on boot\n    enable fp\n"}
+        counts, _ = compare(old, new, hw)
+        self.assertEqual(counts["hardware_trigger_lost"], 1)

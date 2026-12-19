@@ -48,3 +48,11 @@ class FrameworkTests(unittest.TestCase):
         self.assertEqual(missing, {"x"})
         self.assertEqual(gaps, {("a","z"), ("b","z")})
         self.assertEqual(conflicts, {"a":["a","b"]})
+
+    def test_compare_current_signer_sets_and_mark_unknowns(self):
+        from tools.framework_audit import signer_comparison
+        def tree(value):
+            return {"system": {"archives": {"res.apk": {"pkg":"android", "signers": value}}}}
+        self.assertEqual(signer_comparison(tree(["a"]), tree(["b"]))["core_changed"], ["android"])
+        self.assertEqual(signer_comparison(tree(["a"]), tree([]))["core_incomplete"], ["android"])
+        self.assertEqual(signer_comparison(tree(["a"]), tree(["a"]))["unchanged"], 1)

@@ -41,9 +41,10 @@ FILES = re.compile(r"telephony|qcril|\.ims\.|^ims\.|^uim|^wfd|qccsys|qspa|Nfc|Se
 
 def notice(name, data):
     text = json.dumps(data, separators=(",", ":")).replace("%", "%25")
-    if len(text) > 5500:
-        raise ValueError("split report into smaller sections")
-    print("::notice title="+name+"::"+text, flush=True)
+    chunks = [text[i:i+5000] for i in range(0, len(text), 5000)]
+    for i, chunk in enumerate(chunks, 1):
+        suffix = "" if len(chunks) == 1 else f" {i}/{len(chunks)}"
+        print("::notice title="+name+suffix+"::"+chunk, flush=True)
 
 
 def bounded(args, limit=32*MIB, output=None):
@@ -229,11 +230,35 @@ def view(tree):
     return files, ids, unresolved, missing, conflicts
 
 
+def signer_comparison(base, mixed):
+    """Compare visible current signer sets. No claim about signing lineages or /data."""
+    def signers(tree):
+        index = defaultdict(set)
+        for part, _, row in packages(tree):
+            if "signers" in row:
+                index[row["pkg"]].add(tuple(row["signers"]))
+        return index
+    before, after = signers(base), signers(mixed)
+    changed, unchanged, ambiguous = [], [], []
+    for package in sorted(before.keys() & after.keys()):
+        if any(len(side) != 1 or () in side for side in (before[package], after[package])):
+            ambiguous.append(package)
+        elif before[package] != after[package]:
+            changed.append(package)
+        else:
+            unchanged.append(package)
+    return {"changed": len(changed), "unchanged": len(unchanged), "incomplete": len(ambiguous),
+            "core_changed": sorted(KEY_PACKAGES.intersection(changed)), "examples": changed[:10],
+            "core_incomplete": sorted(KEY_PACKAGES.intersection(ambiguous))}
+
+
 def compare(base, donor):
     hardware = {p: base[p] for p in HARDWARE}
     mixed = {**donor, **hardware}
     control, ids, old, absent, conflicts = view(base)
     proposed, newids, new, missing, problems = view(mixed)
+    init_audit.compare({p: d["init"] for p, d in base.items()}, {p: d["init"] for p, d in donor.items()})
+    coverage, overlays = {}, {}
     for kind, tree in (("base", base), ("mixed", mixed)):
         rows = packages(tree)
         core = {r["pkg"]: r["signers"] for _, _, r in rows if r.get("pkg") in KEY_PACKAGES and r.get("signers")}
@@ -245,9 +270,11 @@ def compare(base, donor):
                    "same_key_as_android": sorted(k for k, v in core.items() if v == core.get("android")),
                    "qti_broadcasts": sorted({b for _, _, r in rows for b in r.get("broadcasts", [])}),
                    "key_packages_missing": sorted(KEY_PACKAGES-set(r.get("pkg") for _, _, r in rows))}
-        notice(kind+" APK coverage", notices)
+        coverage[kind] = notices
+        notices["errors_sample"] = [Path(path).name for d in tree.values() for path in d["failed"]][:5]
         for component in ("android", "com.android.systemui"):
             if component not in {r.get("pkg") for _, _, r in rows}:
+                notice(kind+" incomplete inventory", notices)
                 raise ValueError("core APK inventory incomplete")
         targets = {r["pkg"]: set(r["resources"]) for _, _, r in rows if r.get("resources")}
         rros = {}
@@ -256,7 +283,13 @@ def compare(base, donor):
                 overlay = {x for x in r["resources"] if not x.startswith(("xml/", "drawable/"))}
                 unknown = sorted(overlay-targets[r["target"]])
                 rros[name] = [len(overlay), len(unknown), unknown[:5]]
-        notice(kind+" retained overlay resource names", dict(list(rros.items())[:14]))
+        overlays[kind] = {"compared": len(rros),
+                          "missing_tables": sum(r.get("resources")==[] for _, _, r in rows),
+                          "visible_targets": sorted({"android", "com.android.systemui"} & targets.keys()),
+                          "examples": dict(list(rros.items())[:14])}
+    coverage["signer_comparison"] = signer_comparison(base, mixed)
+    notice("APK coverage and current signer changes", coverage)
+    notice("Retained overlay resource names", overlays)
     notice("Java package deltas", {"new_required_library_gaps": sorted(new-old)[:18],
             "new_configured_jar_gaps": sorted(missing-absent)[:15],
             "changed_shared_uid_signer_groups": {u: p[:12] for u, p in problems.items() if conflicts.get(u)!=p},
@@ -277,7 +310,6 @@ def compare(base, donor):
                         if a.get(key) != b.get(key)}
     notice("Hardware related property differences", deltas)
     notice("Retained properties", {part: hardware[part]["props"] for part in HARDWARE})
-    init_audit.compare({p: d["init"] for p, d in base.items()}, {p: d["init"] for p, d in donor.items()})
 
 
 def run(role, archive, state, consume):
