@@ -35,24 +35,48 @@ def read_policy(reader, path, destination):
         # Empty CIL fragments are permissible; keep the exact file.
         pass
 
-def collect(image, part, output):
-    reader = Reader(image)
-    roots = ("/system/etc/selinux", "/etc/selinux") if part == "system" else ("/etc/selinux", "/"+part+"/etc/selinux")
-    candidates = [(root,reader.list(root)) for root in roots]
-    valid = [(root,names) for root,names in candidates if names]
-    if len(valid) != 1:
-        raise ValueError("missing or ambiguous policy directory: "+part)
-    root,names = valid[0]
+def collect_directory(reader, root, names, output):
     for name in names:
         if SAFE_NAME.fullmatch(name) and (name.endswith(".cil") or name in ("plat_sepolicy_vers.txt","genfs_labels_version.txt")):
-            read_policy(reader,root+"/"+name,output/part/name)
+            read_policy(reader,root+"/"+name,output/name)
     if "mapping" in names:
         names = reader.list(root+"/mapping")
         if names is None:
             raise ValueError("unreadable policy mapping directory")
         for name in names:
             if SAFE_NAME.fullmatch(name) and name.endswith(".cil"):
-                read_policy(reader,root+"/mapping/"+name,output/part/"mapping"/name)
+                read_policy(reader,root+"/mapping/"+name,output/"mapping"/name)
+
+def file_hashes(directory):
+    result={}
+    for path in directory.rglob("*"):
+        if path.is_file():
+            with path.open("rb") as f:
+                result[str(path.relative_to(directory))]=hashlib.file_digest(f,"sha256").hexdigest()
+    return result
+
+def collect(image, part, output):
+    reader = Reader(image)
+    roots = ("/system/etc/selinux", "/etc/selinux") if part == "system" else ("/etc/selinux", "/"+part+"/etc/selinux")
+    candidates = [(root,reader.list(root)) for root in roots]
+    valid = [(root,names) for root,names in candidates if names]
+    if not valid:
+        raise ValueError("missing policy directory: "+part)
+    root,names=valid[0]
+    partition_dir=output/part
+    collect_directory(reader,root,names,partition_dir)
+    expected=file_hashes(partition_dir)
+    if not expected:
+        raise ValueError("no policy files collected: "+part)
+    # System-as-root images can expose both paths. Accept aliases only after
+    # comparing every selected CIL/version file, not just directory names.
+    for alias,alias_names in valid[1:]:
+        with tempfile.TemporaryDirectory(dir=output) as temp:
+            alias_dir=Path(temp)
+            collect_directory(reader,alias,alias_names,alias_dir)
+            if file_hashes(alias_dir)!=expected:
+                raise ValueError("conflicting policy directory aliases: "+part)
+        print("Verified identical policy directory aliases:",part,flush=True)
 
 def collect_base(archive, work, output):
     payload = work/"policy-payload.bin"
