@@ -78,10 +78,11 @@ def collect(image, part, output):
                 raise ValueError("conflicting policy directory aliases: "+part)
         print("Verified identical policy directory aliases:",part,flush=True)
 
-def collect_base(archive, work, output):
+def collect_base(archive, work, output, consume=False):
     payload = work/"policy-payload.bin"
     unpack_zip(archive,payload)
-    archive.unlink()
+    if consume:
+        archive.unlink()
     with payload.open("rb") as f:
         parts,offset,block = manifest(f)
         for part in FRAMEWORK+HARDWARE:
@@ -92,10 +93,11 @@ def collect_base(archive, work, output):
                 print("Verified target policy sources:",part,flush=True)
     payload.unlink()
 
-def collect_donor(archive, work, output):
+def collect_donor(archive, work, output, consume=False):
     raw=work/"policy-super.raw"
     merge(archive,raw)
-    archive.unlink()
+    if consume:
+        archive.unlink()
     with raw.open("rb") as f:
         layout=read_lp(f,raw.stat().st_size)
         for part in FRAMEWORK:
@@ -216,13 +218,14 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("role",choices=("base","donor","compile"))
     parser.add_argument("--archive",type=Path)
+    parser.add_argument("--consume", action="store_true", help="Delete temporary ZIP after verified unpack")
     parser.add_argument("--work",required=True,type=Path)
     parser.add_argument("--framework",required=True,type=Path)
     parser.add_argument("--target",type=Path)
     parser.add_argument("--output",type=Path)
     a=parser.parse_args()
-    if a.role=="base": collect_base(a.archive,a.work,a.framework)
-    elif a.role=="donor": collect_donor(a.archive,a.work,a.framework)
+    if a.role=="base": collect_base(a.archive,a.work,a.framework,a.consume)
+    elif a.role=="donor": collect_donor(a.archive,a.work,a.framework,a.consume)
     else:
         result = compile_policy(a.framework,a.target,a.work,a.output)
         role = a.output.stem if a.output.stem in ("distribution", "control", "hybrid") else "experiment"

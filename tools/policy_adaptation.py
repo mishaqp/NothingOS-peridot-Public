@@ -2,11 +2,12 @@
 import argparse
 from collections import Counter
 import itertools
+import hashlib
 import json
 from pathlib import Path
 import re
-import tempfile
 import shutil
+import tempfile
 
 from tools.genfs_adaptation import reconcile
 from tools.policy_preflight import FRAMEWORK, HARDWARE, compile_policy, report_status, select_inputs
@@ -92,7 +93,35 @@ def camera_check(base, donor, report):
     return "unbound_lookup" if occurrences else "no_lookup"
 
 
-def camera_trial(base, donor, work, report):
+def stage_changes(tree, donor, destination):
+    """Materialize changed framework inputs only, outside the checkout. Never build an image."""
+    checkout = Path(__file__).resolve().parents[1]
+    if destination.resolve().is_relative_to(checkout) or destination.exists() or destination.is_symlink():
+        raise ValueError("private output must be a new directory outside the checkout")
+    matrix = Path("system/etc/vintf/compatibility_matrix.peridot.xml")
+    files = {matrix: checkout/"port"/matrix}
+    for part in FRAMEWORK:
+        for path in (tree/part).rglob("*.cil"):
+            relative = path.relative_to(tree/part)
+            if path.read_bytes() != (donor/part/relative).read_bytes():
+                files[Path(part)/"etc/selinux"/relative] = path
+    if len(files) == 1:
+        raise ValueError("expected at least one adapted CIL file")
+    digests = {}
+    with tempfile.TemporaryDirectory(dir=destination.parent) as temp:
+        private = Path(temp)/"overlay"
+        private.mkdir(mode=0o700)
+        for relative, src in files.items():
+            dest = private/relative
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            data = src.read_bytes()
+            dest.write_bytes(data)
+            digests[str(relative)] = hashlib.sha256(data).hexdigest()
+        private.rename(destination)
+    return digests
+
+
+def camera_trial(base, donor, work, report, destination=None):
     """Compile the unchanged hybrid plus one registration-prohibited label in private scratch."""
     condition = camera_check(base, donor, report)
     if condition != "unbound_lookup":
@@ -113,22 +142,40 @@ def camera_trial(base, donor, work, report):
                 adapted = compile_policy(tree, base, work, root/"with_device_labels.json")
                 report_status(adapted, "with peridot genfs labels")
                 summary["with_device_labels"] = adapted["status"]
+        if destination and summary.get("with_device_labels", summary["status"]) == "compiled":
+            summary["private_changes_sha256"] = stage_changes(tree, donor, destination)
         return summary
+
+
+def verify_inputs(framework, base, result):
+    paths, *_ = select_inputs(framework, base)
+    actual = []
+    for path in paths:
+        root = framework if path.is_relative_to(framework) else base
+        actual.append({"file": str(path.relative_to(root)),
+                       "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+    if result.get("inputs") != actual:
+        raise ValueError("policy inputs differ from compile report")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("work", type=Path)
     parser.add_argument("reports", type=Path)
+    parser.add_argument("--private-overlay", action="store_true",
+                        help="After successful compilation stage private edits under WORK/overlay")
     args = parser.parse_args()
     base, donor = args.work/"base", args.work/"donor"
     control = json.loads((args.reports/"control.json").read_text())
     hybrid = json.loads((args.reports/"hybrid.json").read_text())
     if control["status"] != "compiled" or hybrid["status"] != "compile_failed":
         raise ValueError("requires a passing control and a compiler rejection of the full hybrid")
+    verify_inputs(base, base, control)
+    verify_inputs(donor, base, hybrid)
     report = missing_types(base, donor)
     print("::notice title=Split policy references::" + json.dumps(report))
-    report["camera"] = camera_trial(base, donor, args.work, report)
+    destination = args.work/"overlay" if args.private_overlay else None
+    report["camera"] = camera_trial(base, donor, args.work, report, destination)
     print("::notice title=Camera adaptation::" + json.dumps(report["camera"]))
     trials = {}
     for count in (2, 1):

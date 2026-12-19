@@ -37,3 +37,57 @@ unresolved access-vector identifiers and checks the six other mixed framework
 combinations using whole partition policy trees. This is diagnostic only.
 It keeps the peridot vendor and odm inputs in all cases. Flat statement
 matching is a limited heuristic and never authorizes generating rules.
+
+## Stage 10 device adaptation
+
+[Run 50546696708](https://github.com/mishaqp/NothingOS-peridot-Public/actions/runs/50546696708)
+rejected every nonempty subset of unmodified donor framework partition
+policies. It found one undeclared type in the full hybrid's access rules,
+`vendor_hal_camerapostproc_xiaomi_hwservice`. No selected declaration in
+the control or extra framework files supplied this label.
+
+[Run 50547336627](https://github.com/mishaqp/NothingOS-peridot-Public/actions/runs/50547336627)
+verified that the selected CIL uses it only for hwservice lookups and that
+the collected service contexts do not bind it. The [compatibility fragment](../policy/peridot_camera_compat.cil)
+declares an isolated type and forbids domain registration. It grants no
+permissions, creates no camera service, and does not redirect the client to
+another HAL. The camera lookup path needs hardware testing. This resolved
+the reference but did not by itself produce a compiling policy.
+
+The compiler smoke test requires the synthetic unresolved lookup to fail,
+then checks that adding the fragment compiles and a registration attempt
+fails a neverallow assertion. No compiler invocation disables neverallow
+checking. This covers the assertions present in the supplied device CIL
+and the added guard. A source build can contain further assertions.
+
+## Local, private framework changes
+
+Use only the [pinned archives](SOURCES.md) on a private host. Keep
+`BASE_ZIP` and `DONOR_ZIP` outside the checkout. Install e2fsprogs,
+erofs-utils and the host build dependencies above, then run in Bash
+from the repository root with a private temporary directory and enough
+room for the sparse donor super and extracted partition.
+
+```bash
+set -eu
+w=$(mktemp -d)
+mkdir "$w/results"
+bash tools/build_android_secilc.sh "$w/compiler"
+export PATH="$w/compiler:$PATH"
+python3 -m tools.policy_preflight base --archive "$BASE_ZIP" --work "$w" --framework "$w/base"
+python3 -m tools.policy_preflight compile --work "$w" --framework "$w/base" --target "$w/base" --output "$w/results/control.json"
+python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1]))["status"] != "compiled")' "$w/results/control.json"
+python3 -m tools.policy_preflight donor --archive "$DONOR_ZIP" --work "$w" --framework "$w/donor"
+python3 -m tools.policy_preflight compile --work "$w" --framework "$w/donor" --target "$w/base" --output "$w/results/hybrid.json"
+python3 -m tools.policy_adaptation "$w" "$w/results" --private-overlay
+python3 -m tools.policy_gate "$w/results"
+```
+
+The adaptation expects the unmodified hybrid failure on these pins. The
+private output at `$w/overlay` contains only changed framework CIL files
+and the additional VINTF matrix in logical partition paths. Keep all of
+`$w` private. The runner deletes its private copies and publishes only
+diagnostics and hashes. The local commands preserve both original ZIPs.
+Do not flash the directory. A future target-files build must reproduce
+file labels and permissions, regenerate policy digests and precompiled
+policy, check boot-time selection and sign all affected artifacts.

@@ -35,7 +35,7 @@ jobs:
       - name: Extract and validate full baseline policy inputs
         run: |
           w="$RUNNER_TEMP/policy-work"
-          python3 -m tools.policy_preflight base --archive "$w/base.zip" --work "$w" --framework "$w/base"
+          python3 -m tools.policy_preflight base --consume --archive "$w/base.zip" --work "$w" --framework "$w/base"
       - name: Compare distribution compiler on unchanged control inputs
         run: |
           w="$RUNNER_TEMP/policy-work"
@@ -57,28 +57,18 @@ jobs:
         if: steps.control.outputs.passed == 'true'
         run: |
           w="$RUNNER_TEMP/policy-work"
-          python3 -m tools.policy_preflight donor --archive "$w/donor.zip" --work "$w" --framework "$w/donor"
+          python3 -m tools.policy_preflight donor --consume --archive "$w/donor.zip" --work "$w" --framework "$w/donor"
       - name: Compile mixed Nothing OS and peridot policy
         if: steps.control.outputs.passed == 'true'
         run: |
           w="$RUNNER_TEMP/policy-work"
           python3 -m tools.policy_preflight compile --work "$w" --framework "$w/donor" --target "$w/base" --output output/hybrid.json
           if python3 -c 'import json,sys; sys.exit(json.load(open("output/hybrid.json"))["status"] != "compile_failed")'; then
-            python3 -m tools.policy_adaptation "$w" output
+            python3 -m tools.policy_adaptation "$w" output --private-overlay
           fi
-      - name: Record control and raw hybrid separately from guarded adaptations
+      - name: Require control and either raw or fully adapted policy compilation
         if: always()
-        run: |
-          mkdir -p output
-          python3 - <<'PY'
-          import json,pathlib
-          p=pathlib.Path("output")
-          def status(name):
-              f=p/(name+".json")
-              return json.loads(f.read_text())["status"] if f.exists() else "not_run"
-          print("Control:",status("control"),"Hybrid:",status("hybrid"))
-          (p/"gate.json").write_text(json.dumps({"control":status("control"),"hybrid":status("hybrid"),"flash_allowed":False},indent=2))
-          PY
+        run: python3 -m tools.policy_gate output
       - name: Publish derived results only
         if: always()
         uses: actions/upload-artifact@v4

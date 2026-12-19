@@ -88,3 +88,51 @@ class AdaptationTests(unittest.TestCase):
         self.assertEqual(framework.read_text(), "\n"+keep)
         self.assertEqual(target.read_text(), original)
         self.assertEqual(reconcile(self.donor, self.base), {})
+
+    def test_gate_requires_control_and_effective_hybrid(self):
+        import json
+        from tools.policy_gate import outcome
+        def put(name, data):
+            (self.work/(name+".json")).write_text(json.dumps(data))
+        self.assertFalse(outcome(self.work)["compile_passed"])
+        put("hybrid", {"status": "compiled"})
+        self.assertFalse(outcome(self.work)["compile_passed"])
+        put("control", {"status": "compiled"})
+        self.assertTrue(outcome(self.work)["compile_passed"])
+        put("hybrid", {"status": "compile_failed"})
+        put("adaptation", {"donor_partitions": {"system": "compiled"},
+                           "camera": {"status": "compile_failed"}})
+        self.assertFalse(outcome(self.work)["compile_passed"])
+        put("adaptation", {"camera": {"status": "compile_failed", "with_device_labels": "compiled"}})
+        self.assertTrue(outcome(self.work)["compile_passed"])
+        self.assertFalse(outcome(self.work)["flash_allowed"])
+        put("hybrid", {"status": "compiler_unavailable_or_timeout"})
+        self.assertFalse(outcome(self.work)["compile_passed"])
+
+    def test_private_stage_filters_inputs_and_refuses_overwrite(self):
+        import shutil
+        from tools.policy_adaptation import stage_changes
+        tree = self.work/"private"
+        shutil.copytree(self.donor, tree)
+        (tree/"system/plat_sepolicy.cil").write_text("fixture")
+        (tree/"system/plat_hwservice_contexts").write_text("never copy")
+        target = self.work/"overlay"
+        files = stage_changes(tree, self.donor, target)
+        self.assertEqual(set(files), {"system/etc/vintf/compatibility_matrix.peridot.xml",
+                                      "system/etc/selinux/plat_sepolicy.cil"})
+        self.assertEqual((target/"system/etc/selinux/plat_sepolicy.cil").read_text(), "fixture")
+        self.assertFalse((target/"vendor").exists())
+        self.assertEqual(target.stat().st_mode & 0o777, 0o700)
+        with self.assertRaises(ValueError):
+            stage_changes(tree, self.donor, target)
+
+    def test_refuse_stale_hardware_inputs(self):
+        import hashlib
+        from tools.policy_adaptation import verify_inputs, select_inputs
+        paths, *_ = select_inputs(self.donor, self.base)
+        report = {"inputs": [{"file": str(p.relative_to(self.donor if p.is_relative_to(self.donor) else self.base)),
+                              "sha256": hashlib.sha256(p.read_bytes()).hexdigest()} for p in paths]}
+        verify_inputs(self.donor, self.base, report)
+        (self.base/"vendor/vendor_sepolicy.cil").write_text("different")
+        with self.assertRaisesRegex(ValueError, "differ"):
+            verify_inputs(self.donor, self.base, report)
