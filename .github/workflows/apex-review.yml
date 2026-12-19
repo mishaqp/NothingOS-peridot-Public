@@ -1,0 +1,37 @@
+name: Inspect donor APEX providers
+on:
+  workflow_dispatch:
+  push:
+    branches: [research/peridot-policy]
+    paths:
+      - '.github/workflows/apex-review.yml'
+permissions:
+  contents: read
+concurrency:
+  group: apex-review
+  cancel-in-progress: false
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      LC_ALL: C
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tests -v
+      - name: Install trusted host readers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends e2fsprogs erofs-utils binutils
+          mkdir -p "$RUNNER_TEMP/native-work" output
+      - name: Download pinned Nothing OS donor
+        run: |
+          test "$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')" -ge 21000000
+          python3 -m tools.resumable_download 'https://pixeldrain.com/api/file/KeCM4bb6' "$RUNNER_TEMP/native-work/donor.zip" --size 5496190664 --sha256 25a6f438022f19ea14f62e1c07c6c30ddea65ca410d102c5db19a08c8c5e75d8
+      - name: Verify provider class, machine and SONAME
+        run: python3 -m tools.apex_review "$RUNNER_TEMP/native-work/donor.zip"
+      - name: Remove temporary archive
+        if: always()
+        run: rm -f "$RUNNER_TEMP/native-work/donor.zip"

@@ -16,7 +16,7 @@ HARDWARE = ("vendor", "odm")
 LIMIT = 64 * 1024 * 1024
 SAFE_NAME = re.compile(r"[A-Za-z0-9_.-]+\Z")
 
-def read_policy(reader, path, destination):
+def read_policy(reader, path, destination, max_bytes=LIMIT):
     if reader.format == "erofs":
         command = ["dump.erofs", "--cat", "--path="+path, reader.img]
     elif reader.format == "ext4":
@@ -24,12 +24,12 @@ def read_policy(reader, path, destination):
     else:
         raise ValueError("unsupported partition format")
     def limit():
-        resource.setrlimit(resource.RLIMIT_FSIZE, (LIMIT,LIMIT))
+        resource.setrlimit(resource.RLIMIT_FSIZE, (max_bytes,max_bytes))
     destination.parent.mkdir(parents=True, exist_ok=True)
     with destination.open("xb") as f:
         result = subprocess.run(command, stdout=f, stderr=subprocess.DEVNULL,
                                 timeout=120, preexec_fn=limit)
-    if result.returncode or destination.stat().st_size >= LIMIT:
+    if result.returncode or destination.stat().st_size >= max_bytes:
         raise ValueError("policy reader failed")
     if not destination.stat().st_size and destination.suffix == ".cil":
         # Empty CIL fragments are permissible; keep the exact file.
