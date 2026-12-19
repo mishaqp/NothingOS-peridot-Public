@@ -1,0 +1,56 @@
+name: Android 17 VINTF preflight
+on:
+  workflow_dispatch:
+  push:
+    branches: [research/peridot-policy]
+    paths:
+      - '.github/workflows/vintf-preflight.yml'
+permissions:
+  contents: read
+jobs:
+  vintf:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Identify Android 17 platform tools without executing them
+        run: |
+          cd "$RUNNER_TEMP"
+          python3 - <<'PY'
+          import json, urllib.request, re, urllib.error
+          ci = 'https://ci.android.com/builds'
+          branch = ci+'/branch/aosp-android-latest-release'
+          def get(url):
+              with urllib.request.urlopen(url,timeout=25) as f:
+                  return f.read(1024*1024).decode()
+          start = str(json.loads(get(branch+'/last-build-id'))['last_build_id'])
+          assert start.isdigit()
+          ids = json.loads(get(branch+'/build-ids/between/'+start+'/1?'))['ids']
+          print('::notice title=CI ids::'+str(len(ids)))
+          for bid in ids[:20]:
+              bid = str(bid)
+              if not bid.isdigit():
+                  continue
+              raw = ci+'/submitted/'+bid+'/aosp_cf_x86_64_only_phone-userdebug/latest/raw/'
+              try:
+                  prop = get(raw+'build.prop')
+              except urllib.error.HTTPError as e:
+                  print('::notice title=Build lookup::'+bid+' HTTP '+str(e.code))
+                  continue
+              keys = dict(re.findall(r'^ro.system.build.version.(release|sdk)=(\d+)$',prop,re.M))
+              print('::notice title=Platform build::'+bid+' '+str(keys))
+              if keys.get('release') == '17' and keys.get('sdk') == '37':
+                  open('raw-url','w').write(raw)
+                  break
+          else:
+              raise SystemExit('No Android 17 host tools identified')
+          PY
+          for name in checkvintf otatools.zip; do
+            if curl -fsSL --proto '=https' --proto-redir '=https' --max-filesize 1200000000 "$(cat raw-url)$name" -o "$name"; then
+              echo "::notice title=Artifact::$(sha256sum "$name") $(stat -c %s "$name")"
+              if [ "$name" = otatools.zip ]; then
+                unzip -Z1 "$name" | grep 'checkvintf$' | sed 's/^/::notice title=VINTF::/'
+              fi
+            else
+              echo "::notice title=Unavailable::$name"
+            fi
+          done
