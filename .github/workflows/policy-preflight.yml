@@ -1,0 +1,84 @@
+name: Split SELinux policy experiment
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/policy-preflight.yml'
+permissions:
+  contents: read
+concurrency:
+  group: policy-preflight
+  cancel-in-progress: false
+jobs:
+  policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tests -v
+      - name: Install host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends e2fsprogs erofs-utils secilc
+          mkdir -p "$RUNNER_TEMP/policy-work" output
+          dpkg-query -W secilc libsepol2 > output/compiler-version.txt
+      - name: Download verified control ROM
+        run: |
+          test "$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')" -ge 9000000
+          python3 -m tools.resumable_download 'https://downloads.sourceforge.net/project/crdroid/peridot/13.x/crDroidAndroid-17.0-20261108-peridot-v13.1.zip' "$RUNNER_TEMP/policy-work/base.zip" --size 2795536103 --sha256 ca30b3021a3da688c6277eb07460a2a04d4dbf04aa4eb29661a49572c3e2e071
+      - name: Extract and validate full baseline policy inputs
+        run: |
+          w="$RUNNER_TEMP/policy-work"
+          python3 -m tools.policy_preflight base --archive "$w/base.zip" --work "$w" --framework "$w/base"
+      - name: Compile control policy with neverallow checks
+        id: control
+        run: |
+          w="$RUNNER_TEMP/policy-work"
+          python3 -m tools.policy_preflight compile --work "$w" --framework "$w/base" --target "$w/base" --output output/control.json
+          python3 -c 'import json; d=json.load(open("output/control.json")); print("passed="+str(d["status"]=="compiled").lower())' >> "$GITHUB_OUTPUT"
+      - name: Download pinned donor if control compiler works
+        if: steps.control.outputs.passed == 'true'
+        run: |
+          test "$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')" -ge 14000000
+          python3 -m tools.resumable_download 'https://pixeldrain.com/api/file/KeCM4bb6' "$RUNNER_TEMP/policy-work/donor.zip" --size 5496190664 --sha256 25a6f438022f19ea14f62e1c07c6c30ddea65ca410d102c5db19a08c8c5e75d8
+      - name: Extract donor system policy inputs
+        if: steps.control.outputs.passed == 'true'
+        run: |
+          w="$RUNNER_TEMP/policy-work"
+          python3 -m tools.policy_preflight donor --archive "$w/donor.zip" --work "$w" --framework "$w/donor"
+      - name: Compile mixed Nothing OS and peridot policy
+        if: steps.control.outputs.passed == 'true'
+        run: |
+          w="$RUNNER_TEMP/policy-work"
+          python3 -m tools.policy_preflight compile --work "$w" --framework "$w/donor" --target "$w/base" --output output/hybrid.json
+      - name: Record gate result
+        if: always()
+        run: |
+          mkdir -p output
+          python3 - <<'PY'
+          import json,pathlib
+          p=pathlib.Path("output")
+          def status(name):
+              f=p/(name+".json")
+              return json.loads(f.read_text())["status"] if f.exists() else "not_run"
+          print("Control:",status("control"),"Hybrid:",status("hybrid"))
+          (p/"gate.json").write_text(json.dumps({"control":status("control"),"hybrid":status("hybrid"),"flash_allowed":False},indent=2))
+          PY
+      - name: Publish derived results only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: policy-compile-metadata
+          path: |
+            output/compiler-version.txt
+            output/control.json
+            output/hybrid.json
+            output/gate.json
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Cleanup all ROM and policy files
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/policy-work"
