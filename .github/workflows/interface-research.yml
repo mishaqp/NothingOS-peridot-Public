@@ -1,0 +1,56 @@
+name: Interface compatibility research
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/interface-research.yml'
+permissions:
+  contents: read
+concurrency:
+  group: interface-research
+  cancel-in-progress: false
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tests -v
+      - name: Install host filesystem readers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends e2fsprogs erofs-utils
+      - name: Download pinned donor
+        run: |
+          mkdir -p "$RUNNER_TEMP/interface-research" output
+          test "$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')" -ge 12500000
+          curl --fail --location --retry 2 --connect-timeout 30 --max-time 1500 --max-filesize 7516192768 --proto '=https' --proto-redir '=https' -o "$RUNNER_TEMP/interface-research/donor.zip" 'https://pixeldrain.com/api/file/KeCM4bb6'
+      - name: Scan donor system interface metadata
+        run: |
+          python3 -m tools.interface_research donor "$RUNNER_TEMP/interface-research/donor.zip" --work "$RUNNER_TEMP/interface-research" --output output/donor-interfaces.json
+      - name: Download pinned peridot base
+        run: |
+          curl --fail --location --retry 2 --connect-timeout 30 --max-time 1500 --max-filesize 4294967296 --proto '=https' --proto-redir '=https' -o "$RUNNER_TEMP/interface-research/base.zip" 'https://downloads.sourceforge.net/project/crdroid/peridot/13.x/crDroidAndroid-17.0-20261108-peridot-v13.1.zip'
+      - name: Reconstruct and verify target vendor and odm
+        run: |
+          python3 -m tools.interface_research base "$RUNNER_TEMP/interface-research/base.zip" --work "$RUNNER_TEMP/interface-research" --output output/base-interfaces.json
+      - name: Compare declared interface names and policy metadata
+        run: |
+          python3 -m tools.interface_research compare output/donor-interfaces.json --base output/base-interfaces.json --output output/interface-comparison.json
+      - name: Upload derived metadata only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: interface-research-metadata
+          path: |
+            output/donor-interfaces.json
+            output/base-interfaces.json
+            output/interface-comparison.json
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Remove temporary ROMs
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/interface-research"
