@@ -13,7 +13,7 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,13 +27,13 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/interface-research" output
           test "$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')" -ge 12500000
-          curl --fail --location --retry 2 --connect-timeout 30 --max-time 1500 --max-filesize 7516192768 --proto '=https' --proto-redir '=https' -o "$RUNNER_TEMP/interface-research/donor.zip" 'https://pixeldrain.com/api/file/KeCM4bb6'
+          python3 -m tools.resumable_download 'https://pixeldrain.com/api/file/KeCM4bb6' "$RUNNER_TEMP/interface-research/donor.zip" --size 5496190664 --sha256 25a6f438022f19ea14f62e1c07c6c30ddea65ca410d102c5db19a08c8c5e75d8
       - name: Scan donor system interface metadata
         run: |
           python3 -m tools.interface_research donor "$RUNNER_TEMP/interface-research/donor.zip" --work "$RUNNER_TEMP/interface-research" --output output/donor-interfaces.json
       - name: Download pinned peridot base
         run: |
-          curl --fail --location --retry 2 --connect-timeout 30 --max-time 1500 --max-filesize 4294967296 --proto '=https' --proto-redir '=https' -o "$RUNNER_TEMP/interface-research/base.zip" 'https://downloads.sourceforge.net/project/crdroid/peridot/13.x/crDroidAndroid-17.0-20261108-peridot-v13.1.zip'
+          python3 -m tools.resumable_download 'https://downloads.sourceforge.net/project/crdroid/peridot/13.x/crDroidAndroid-17.0-20261108-peridot-v13.1.zip' "$RUNNER_TEMP/interface-research/base.zip" --size 2795536103 --sha256 ca30b3021a3da688c6277eb07460a2a04d4dbf04aa4eb29661a49572c3e2e071
       - name: Reconstruct and verify target vendor and odm
         run: |
           python3 -m tools.interface_research base "$RUNNER_TEMP/interface-research/base.zip" --work "$RUNNER_TEMP/interface-research" --output output/base-interfaces.json
