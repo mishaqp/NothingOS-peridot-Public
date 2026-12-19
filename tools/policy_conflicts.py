@@ -11,6 +11,7 @@ PAIR = re.compile(rf"^\s*\(allowx? ({SYMBOL}) ({SYMBOL}) \(({SYMBOL}) ", re.M)
 def assertion_summary(diagnostic, paths):
     owners = {str(path).lower(): i for i, path in enumerate(paths)}
     checks, origins, classes, subjects, objects = Counter(), Counter(), Counter(), Counter(), Counter()
+    pairs = Counter()
     sites = []
     matches = list(FAILURE.finditer(diagnostic))
     for index, failure in enumerate(matches):
@@ -25,17 +26,20 @@ def assertion_summary(diagnostic, paths):
             subjects[rule[1]] += 1
             objects[rule[2]] += 1
             classes[rule[3]] += 1
+            pairs[rule[2]+":"+rule[3]] += 1
     return {"assertions": len(matches), "sites": sites[:40], "assertion_inputs": dict(checks),
-            "allow_inputs": dict(origins), "classes": dict(classes.most_common(24)),
+            "allow_inputs": dict(origins), "pairs": dict(pairs.most_common(24)), "classes": dict(classes.most_common(24)),
             "subjects": dict(subjects.most_common(32)), "objects": dict(objects.most_common(32))}
 
-# These are the only affected object/class combinations in run 50548597187.
+# The first report counted targets and classes independently. Both file
+# and dir apply to coredump_file. See Android domain.te and run 50550221588.
 # Do not extend automatically to other firmware or new conflicts.
 REVIEWED = {
     ("su_202604", "tcp_socket"),
     ("coredump_file_202604", "file"),
     ("ashmem_libcutils_device_202604", "chr_file"),
-    ("debugfs_tracing_debug_202604", "dir"),
+    ("coredump_file_202604", "dir"),
+    ("debugfs_tracing_debug_202604", "file"),
     ("vendor_hal_camerapostproc_xiaomi_hwservice", "hwservice_manager"),
 }
 # secilc prints the fully expanded permission list. Keep the names as
@@ -73,6 +77,8 @@ def restrictions(diagnostic, details=None):
             return reject("special_target")
         for kind, _, obj, target_class, permissions in rules[1:]:
             if kind != "allow" or cls != target_class or (obj, cls) not in REVIEWED:
+                if details is not None:
+                    details.update(assertion_class=cls, grant_class=target_class, target=obj)
                 return reject("unreviewed_pair")
             overlap = set(prohibitions.split()) & set(permissions.split())
             if not overlap:

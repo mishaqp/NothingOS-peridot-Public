@@ -23,8 +23,12 @@ def outcome(directory):
         hybrid == "compiled" or (hybrid == "compile_failed" and adapted == "compiled"))
     labels = mixed if hybrid == "compiled" else camera
     audited = (passed and baseline.get("labels", {}).get("passed") is True
-               and labels.get("labels", {}).get("passed") is True)
-    return {"labels_passed": audited, "control": control, "hybrid": hybrid, "adapted": adapted,
+               and labels.get("labels", {}).get("passed") is True
+               and not labels.get("hardware_policy_delta", False))
+    return {"control_labels": baseline.get("labels", {}).get("passed"),
+            "final_labels": labels.get("labels", {}).get("passed"),
+            "requires_hardware_policy_change": labels.get("hardware_policy_delta"),
+            "labels_passed": audited, "control": control, "hybrid": hybrid, "adapted": adapted,
             "compile_passed": passed, "flash_allowed": False}
 
 

@@ -122,3 +122,16 @@ class PolicyTests(unittest.TestCase):
         self.assertIsNone(restrictions(diag.replace("su_202604", "other_target")))
         self.assertIsNone(restrictions(diag.replace("read connect", "read")))
         self.assertIsNone(restrictions(diag.replace("protected_domain", "self")))
+
+    def test_pair_counts_do_not_assume_one_class_per_target(self):
+        from tools.policy_conflicts import restrictions, assertion_summary, REVIEWED
+        data = ""
+        for n, (target, cls) in enumerate(sorted(REVIEWED)):
+            data += (f"neverallow check failed at /a:{n+1}\n"
+                     f"  (neverallow system domain ({cls} (open)))\n"
+                     f"     (allow service {target} ({cls} (open read)))\n")
+        self.assertEqual(len(restrictions(data)), 6)
+        summary = assertion_summary(data, [Path("/a")])
+        self.assertEqual(summary["pairs"]["coredump_file_202604:dir"], 1)
+        self.assertEqual(summary["pairs"]["coredump_file_202604:file"], 1)
+        self.assertEqual(summary["pairs"]["debugfs_tracing_debug_202604:file"], 1)

@@ -58,7 +58,7 @@ jobs:
         run: |
           w="$RUNNER_TEMP/policy-work"
           python3 -m tools.policy_preflight donor --consume --archive "$w/donor.zip" --work "$w" --framework "$w/donor"
-      - name: Compile mixed Nothing OS and peridot policy
+      - name: Compile hybrid and isolate any required device policy changes
         if: steps.control.outputs.passed == 'true'
         run: |
           w="$RUNNER_TEMP/policy-work"

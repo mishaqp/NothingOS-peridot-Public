@@ -122,6 +122,34 @@ def stage_changes(tree, donor, destination):
     return digests
 
 
+PERMISSIVE = re.compile(rb"\s*\(typepermissive\s+[A-Za-z_][A-Za-z0-9_.-]*\)\s*")
+
+
+def enforce_copy(tree, target, private):
+    """Remove only explicit permissive declarations in disposable source copies.
+
+    Never write hardware inputs back. A trial requiring changes to vendor/odm
+    cannot produce a framework overlay for unchanged hardware partitions.
+    """
+    shutil.copytree(target, private)
+    paths, *_ = select_inputs(tree, private)
+    counts = Counter()
+    for path in paths:
+        root = private if path.is_relative_to(private) else tree
+        if not path.resolve().is_relative_to(root.resolve()) or path.stat().st_nlink != 1:
+            raise ValueError("expected independent source copy")
+        lines = path.read_bytes().splitlines(keepends=True)
+        changed = False
+        for index, line in enumerate(lines):
+            if PERMISSIVE.fullmatch(line):
+                counts[path.relative_to(root).parts[0]] += 1
+                lines[index] = b"\n"
+                changed = True
+        if changed:
+            path.write_bytes(b"".join(lines))
+    return dict(counts)
+
+
 def camera_trial(base, donor, work, report, destination=None):
     """Try the camera label, original device contexts and access restrictions in private scratch."""
     condition = camera_check(base, donor, report)
@@ -133,29 +161,33 @@ def camera_trial(base, donor, work, report, destination=None):
         shutil.copytree(donor, tree)
         with (tree/"system/plat_sepolicy.cil").open("ab") as dst:
             dst.write(b"\n"+CAMERA_FRAGMENT.read_bytes())
-        result = compile_policy(tree, base, work, root/"diagnostic.json")
+        private = root/"hardware"
+        removed = enforce_copy(tree, base, private)
+        result = compile_policy(tree, private, work, root/"diagnostic.json")
         report_status(result, "camera")
-        summary = {"status": result["status"], "reason": condition, "context": result.get("context")}
+        summary = {"status": result["status"], "reason": condition, "context": result.get("context"),
+                   "removed_permissive": removed, "hardware_policy_delta": bool(set(removed) & set(HARDWARE))}
+        last = result
         if "problems processing genfscon rules" in result.get("context", {}).get("phases", []):
             counts = reconcile(tree, base)
             summary["device_label_conflicts"] = counts
             if counts:
                 conflicts = {}
-                adapted = compile_policy(tree, base, work, root/"with_device_labels.json", conflicts=conflicts)
+                last = adapted = compile_policy(tree, private, work, root/"with_device_labels.json", conflicts=conflicts)
                 report_status(adapted, "with peridot genfs labels")
                 summary["with_device_labels"] = adapted["status"]
                 if adapted["status"] == "compile_failed" and {(obj, cls) for _, _, obj, cls in conflicts} == REVIEWED:
                     fragment = deny_fragment(conflicts)
                     with (tree/"system/plat_sepolicy.cil").open("a") as dst:
                         dst.write(fragment)
-                    final = compile_policy(tree, base, work, root/"restricted.json")
+                    last = final = compile_policy(tree, private, work, root/"restricted.json")
                     report_status(final, "restricted hybrid")
                     summary["restricted"] = final["status"]
                     summary["denials"] = len(conflicts)
         effective = summary.get("restricted", summary.get("with_device_labels", summary["status"]))
-        last = final if "restricted" in summary else adapted if "with_device_labels" in summary else result
         summary["labels"] = last.get("labels", {})
-        if destination and effective == "compiled" and summary["labels"].get("passed") is True:
+        if (destination and not summary["hardware_policy_delta"] and effective == "compiled"
+                and summary["labels"].get("passed") is True):
             summary["private_changes_sha256"] = stage_changes(tree, donor, destination)
         return summary
 
@@ -186,6 +218,16 @@ def main():
     verify_inputs(base, base, control)
     verify_inputs(donor, base, hybrid)
     report = missing_types(base, donor)
+    if control.get("labels", {}).get("permissive"):
+        with tempfile.TemporaryDirectory(dir=args.work) as d:
+            root = Path(d)
+            tree, target = root/"framework", root/"hardware"
+            shutil.copytree(base, tree)
+            removed = enforce_copy(tree, base, target)
+            strict = compile_policy(tree, target, args.work, root/"strict.json")
+            report["strict_control"] = {"status": strict["status"], "removed_permissive": removed,
+                                        "labels": strict.get("labels", {})}
+            print("::notice title=Strict control trial::" + json.dumps(report["strict_control"]))
     print("::notice title=Split policy references::" + json.dumps(report))
     destination = args.work/"overlay" if args.private_overlay else None
     report["camera"] = camera_trial(base, donor, args.work, report, destination)

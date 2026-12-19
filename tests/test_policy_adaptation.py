@@ -153,3 +153,19 @@ class AdaptationTests(unittest.TestCase):
         (self.base/"vendor/vendor_sepolicy.cil").write_text("different")
         with self.assertRaisesRegex(ValueError, "differ"):
             verify_inputs(self.donor, self.base, report)
+
+    def test_stricter_hardware_trial_is_isolated(self):
+        from tools.policy_adaptation import enforce_copy
+        import shutil
+        vendor = self.base/"vendor/vendor_sepolicy.cil"
+        original = "(type hw)\n(typepermissive hw)\n(neverallow hw self (file (read)))\n"
+        vendor.write_text(original)
+        (self.donor/"system/plat_sepolicy.cil").write_text("(typepermissive sys)\n")
+        copy = self.work/"copy"
+        shutil.copytree(self.donor, copy)
+        temp = self.work/"device"
+        self.assertEqual(enforce_copy(copy, self.base, temp), {"vendor": 1, "system": 1})
+        self.assertEqual(vendor.read_text(), original)
+        self.assertEqual((temp/"vendor/vendor_sepolicy.cil").read_text(),
+                         original.replace("(typepermissive hw)", ""))
+        self.assertEqual((copy/"system/plat_sepolicy.cil").read_text(), "\n")
