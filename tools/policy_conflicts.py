@@ -38,30 +38,49 @@ REVIEWED = {
     ("debugfs_tracing_debug_202604", "dir"),
     ("vendor_hal_camerapostproc_xiaomi_hwservice", "hwservice_manager"),
 }
-RULE = re.compile(rf"^ +\((neverallow|allow) ({SYMBOL}) ({SYMBOL}) \(({SYMBOL}) "
-                  rf"\(({SYMBOL}(?: {SYMBOL})*)\)\)\)$", re.M)
+# secilc prints the fully expanded permission list. Keep the names as
+# separate tokens, including identifiers in generated CIL namespaces.
+TOKEN = r"[A-Za-z_][A-Za-z0-9_.-]{0,255}"
+RULE = re.compile(rf"^[ \t]*\((neverallow|allow)\s+({TOKEN})\s+({TOKEN})\s+\(({SYMBOL})\s+"
+                  rf"\(\s*({TOKEN}(?:\s+{TOKEN})*)\s*\)\s*\)\s*\)[ \t]*$", re.M)
 
 
-def restrictions(diagnostic):
+def restrictions(diagnostic, details=None):
     """Compute deny-only intersections. No diagnostic text or permissions enter reports."""
-    groups = re.split(r"^neverallow check failed at [^\n]+\n", diagnostic, flags=re.M)[1:]
-    if not groups or len(groups) > 32 or "neverallowx check failed" in diagnostic:
-        return None
+    groups = list(FAILURE.finditer(diagnostic))
     limited = {}
-    for group in groups:
+
+    def reject(reason):
+        if details is not None:
+            details["rejected"] = reason
+        return None
+
+    if not groups or len(groups) > 32 or "neverallowx check failed" in diagnostic:
+        return reject("unexpected_failure_kind")
+    for number, heading in enumerate(groups):
+        end = groups[number+1].start() if number+1 < len(groups) else len(diagnostic)
+        group = diagnostic[heading.end():end]
         rules = RULE.findall(group)
-        if len(rules) < 2 or rules[0][0] != "neverallow" or len(rules)-1 != group.count("(allow "):
-            return None
+        if details is not None:
+            details.update(group=number, line=int(heading[2]), parsed=len(rules),
+                           allowed=group.count("(allow "), assertions=group.count("(neverallow "))
+        if not rules or rules[0][0] != "neverallow" or group.count("(neverallow ") != 1:
+            return reject("assertion_syntax")
+        if len(rules) < 2 or len(rules)-1 != group.count("(allow "):
+            return reject("grant_syntax")
         _, subject, forbidden, cls, prohibitions = rules[0]
         if {subject, forbidden} & {"self", "notself", "other"}:
-            return None
+            return reject("special_target")
         for kind, _, obj, target_class, permissions in rules[1:]:
             if kind != "allow" or cls != target_class or (obj, cls) not in REVIEWED:
-                return None
+                return reject("unreviewed_pair")
             overlap = set(prohibitions.split()) & set(permissions.split())
             if not overlap:
-                return None
+                return reject("permission_intersection")
             limited.setdefault((subject, forbidden, obj, cls), set()).update(overlap)
+    if details is not None:
+        details.clear()
+        details.update(groups=len(groups), restrictions=len(limited))
     return limited
 
 

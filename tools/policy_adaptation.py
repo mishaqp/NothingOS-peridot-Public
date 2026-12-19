@@ -153,7 +153,9 @@ def camera_trial(base, donor, work, report, destination=None):
                     summary["restricted"] = final["status"]
                     summary["denials"] = len(conflicts)
         effective = summary.get("restricted", summary.get("with_device_labels", summary["status"]))
-        if destination and effective == "compiled":
+        last = final if "restricted" in summary else adapted if "with_device_labels" in summary else result
+        summary["labels"] = last.get("labels", {})
+        if destination and effective == "compiled" and summary["labels"].get("passed") is True:
             summary["private_changes_sha256"] = stage_changes(tree, donor, destination)
         return summary
 

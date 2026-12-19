@@ -32,6 +32,8 @@ jobs:
           echo 'c842f4dd044fb78d6c04e26e84fdbde007f46a17a94e358076ec4ed4f3965bca  donor-metadata/super-compatibility.json' | sha256sum --check
       - name: Download the known peridot OTA
         run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends e2fsprogs erofs-utils lz4
           mkdir -p "$RUNNER_TEMP/recovery-plan"
           test "$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')" -ge 9000000
           python3 -m tools.resumable_download 'https://downloads.sourceforge.net/project/crdroid/peridot/13.x/crDroidAndroid-17.0-20261108-peridot-v13.1.zip' "$RUNNER_TEMP/recovery-plan/base.zip" --size 2795536103 --sha256 ca30b3021a3da688c6277eb07460a2a04d4dbf04aa4eb29661a49572c3e2e071

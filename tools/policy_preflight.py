@@ -9,6 +9,7 @@ import tempfile
 import uuid
 from pathlib import Path
 from tools.interface_research import Reader
+from tools.policy_labels import audit
 from tools.policy_conflicts import assertion_summary, restrictions
 from tools.payload_extract import unpack_zip, manifest, extract_partition
 from tools.super_research import merge, read_lp, select, extract
@@ -39,7 +40,7 @@ def read_policy(reader, path, destination, max_bytes=LIMIT):
 
 def collect_directory(reader, root, names, output):
     for name in names:
-        if SAFE_NAME.fullmatch(name) and (name.endswith((".cil", "_hwservice_contexts", "_service_contexts")) or name in ("plat_sepolicy_vers.txt","genfs_labels_version.txt")):
+        if SAFE_NAME.fullmatch(name) and (name.endswith((".cil", "_hwservice_contexts", "_service_contexts", "_file_contexts", "_property_contexts", "_vndservice_contexts")) or name in ("plat_sepolicy_vers.txt","genfs_labels_version.txt")):
             read_policy(reader,root+"/"+name,output/name)
     if "mapping" in names:
         names = reader.list(root+"/mapping")
@@ -202,10 +203,14 @@ def compile_policy(framework,target,work,output, *, conflicts=None):
                 result={"status":"compiled" if p.returncode==0 and compiled.is_file() and compiled.stat().st_size > 0 else "compile_failed",
                         "returncode":p.returncode,"diagnostic_categories":categories,
                         "context":diagnostic_context(diagnostic,paths)}
+                if result["status"] == "compiled":
+                    result["labels"] = audit(framework, target, compiled)
                 if "neverallow check failed" in diagnostic or "neverallowx check failed" in diagnostic:
                     result["context"]["assertion_summary"] = assertion_summary(diagnostic, paths)
                     if conflicts is not None:
-                        conflicts.update(restrictions(p.stdout.decode(errors="replace")) or {})
+                        details = {}
+                        conflicts.update(restrictions(p.stdout.decode(errors="replace"), details) or {})
+                        result["context"]["restriction_review"] = details
             except (OSError,subprocess.TimeoutExpired) as e:
                 result={"status":"compiler_unavailable_or_timeout","error":type(e).__name__}
             result.update({"vendor_mapping_version":version,"genfs_version":genfs,
@@ -218,7 +223,7 @@ def compile_policy(framework,target,work,output, *, conflicts=None):
     return result
 
 def report_status(result, role):
-    summary = {key: result[key] for key in ("status", "returncode", "context", "diagnostic_categories") if key in result}
+    summary = {key: result[key] for key in ("status", "returncode", "context", "labels", "diagnostic_categories") if key in result}
     print(f"::notice title=Policy {role}::"+json.dumps(summary),flush=True)
 
 def main():

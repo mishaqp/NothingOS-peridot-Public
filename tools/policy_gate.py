@@ -21,7 +21,10 @@ def outcome(directory):
         adapted = "stale_report"
     passed = control == "compiled" and (
         hybrid == "compiled" or (hybrid == "compile_failed" and adapted == "compiled"))
-    return {"control": control, "hybrid": hybrid, "adapted": adapted,
+    labels = mixed if hybrid == "compiled" else camera
+    audited = (passed and baseline.get("labels", {}).get("passed") is True
+               and labels.get("labels", {}).get("passed") is True)
+    return {"labels_passed": audited, "control": control, "hybrid": hybrid, "adapted": adapted,
             "compile_passed": passed, "flash_allowed": False}
 
 
@@ -31,5 +34,5 @@ if __name__ == "__main__":
     result = outcome(directory)
     (directory/"gate.json").write_text(json.dumps(result, indent=2)+"\n")
     print("::notice title=Split policy gate::"+json.dumps(result))
-    if not result["compile_passed"]:
-        raise SystemExit("Required policy compilation failed or incomplete")
+    if not result["labels_passed"]:
+        raise SystemExit("Required policy compilation or label verification failed or incomplete")

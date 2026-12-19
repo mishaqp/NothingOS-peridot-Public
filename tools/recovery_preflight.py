@@ -11,6 +11,8 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from tools.compare_ota import payload_manifest, LIMIT, digest
 from tools.payload_extract import BASE_SHA, extract_partition, manifest
+from tools.recovery_storage import (PROTO, check_paths, check_storage_profile, check_update_flags,
+                                    inspect_fstab, payload_storage, ramdisk_fstabs, vendor_fstab)
 
 CANDIDATES = ("system","product","system_ext")
 DONOR_REPORT_SHA = "c842f4dd044fb78d6c04e26e84fdbde007f46a17a94e358076ec4ed4f3965bca"
@@ -40,6 +42,8 @@ def entry_offset(raw,info):
     sig,_,flags,method,_,_,_,_,_,name_size,extra_size=struct.unpack("<I5H3I2H",header)
     if sig!=0x04034b50 or method!=zipfile.ZIP_STORED or info.compress_type!=zipfile.ZIP_STORED or flags&1:
         raise ValueError("streamed entry is not plain stored ZIP data")
+    if raw.read(name_size) != info.filename.encode("ascii") or flags != info.flag_bits:
+        raise ValueError("inconsistent local ZIP entry")
     return info.header_offset+30+name_size+extra_size
 
 def check_stream_table(raw,archive,table,metadata_span):
@@ -73,9 +77,14 @@ def inspect_ota(path,expected_sha):
         raise ValueError("OTA archive SHA mismatch")
     with zipfile.ZipFile(path) as archive, open(path,"rb") as raw:
         names=archive.namelist()
-        if len(names)!=len(set(names)):
-            raise ValueError("duplicate archive paths")
+        check_paths(archive.infolist())
         meta,props=kv(archive,META),kv(archive,PROPS)
+        proto = None
+        if PROTO in names:
+            if archive.getinfo(PROTO).file_size > 1024**2:
+                raise ValueError("oversized OTA protobuf")
+            proto = archive.read(PROTO)
+        protobuf_checked = check_update_flags(meta, props, proto)
         if meta.get("ota-type")!="AB" or "peridot" not in re.split(r"[,| ]+",meta.get("pre-device","")):
             raise ValueError("not a peridot A/B OTA")
         info=archive.getinfo("payload.bin")
@@ -90,6 +99,8 @@ def inspect_ota(path,expected_sha):
             manifest=s.read(manifest_bytes)
             if len(manifest)!=manifest_bytes or not signature_bytes:
                 raise ValueError("missing metadata or metadata signature")
+            storage = payload_storage(manifest, meta)
+            storage["protobuf_checked"] = protobuf_checked
             metadata_size=len(header)+len(manifest)
             if metadata_size+signature_bytes>info.file_size:
                 raise ValueError("metadata outside payload")
@@ -119,7 +130,7 @@ def inspect_ota(path,expected_sha):
                 "build":meta.get("post-build"),"payload_size":total,"metadata_size":metadata_size,
                 "metadata_signature_bytes":signature_bytes,"payload_hash_checked":True,
                 "metadata_hash_checked":True,"streaming_offsets_checked":tables,
-                "layout":layout,"signature_cryptographically_verified":False}
+                "layout":layout,"storage":storage,"signature_cryptographically_verified":False}
 
 def plan(base,donor):
     layout=base["layout"]
@@ -220,8 +231,10 @@ def check_preservation(base, candidate):
             "partition_bytes_verified": False, "flash_allowed": False}
 
 
-def verify_protected_bytes(archive, base, protected):
+def verify_protected_bytes(archive, base, protected, *, check_fstabs=False):
     """Reconstruct pinned hardware one partition at a time, keeping no image."""
+    ramdisks = {}
+    vendor_table = None
     with zipfile.ZipFile(archive) as ota, ota.open("payload.bin") as payload:
         parts, offset, block = manifest(payload)
         for part in protected:
@@ -231,12 +244,26 @@ def verify_protected_bytes(archive, base, protected):
                 sha = extract_partition(payload, parts[part], offset, block, image)
                 if sha != expected["sha256"] or image.stat().st_size != expected["size"]:
                     raise ValueError("reconstructed partition differs from peridot: " + part)
+                if check_fstabs and part == "vendor":
+                    vendor_table = vendor_fstab(image)
+                elif check_fstabs and part in ("vendor_boot", "recovery"):
+                    ramdisks[part] = ramdisk_fstabs(image, part)
+    if check_fstabs:
+        if not vendor_table:
+            raise ValueError("no peridot vendor fstab")
+        report = inspect_fstab(vendor_table)
+        report["ramdisks"] = {part: {"fstab_count": len(files), "identical_to_vendor": files == [vendor_table]}
+                              for part, files in ramdisks.items()}
+        return report
 
 
 def verify_candidate(archive, base, candidate):
     result = check_preservation(base, candidate)
+    check_storage_profile(base, candidate)
     protected = result["matching_manifest_partitions"]
-    verify_protected_bytes(archive, base, protected)
+    result["fstab"] = verify_protected_bytes(archive, base, protected, check_fstabs=True)
+    if not result["fstab"]["ramdisks"].get("vendor_boot", {}).get("identical_to_vendor"):
+        raise ValueError("first-stage fstab does not match vendor")
     result["verified_protected_partitions"] = protected
     return result
 
@@ -256,8 +283,14 @@ def main():
         raise ValueError("donor report SHA mismatch")
     b=inspect_ota(o.base,BASE_SHA)
     p=plan(b,json.loads(o.donor_report.read_text()))
+    print("::notice title=Peridot storage metadata::"+json.dumps(b["storage"]), flush=True)
+    p["donor_postinstall_fs_mismatch"] = sorted(
+        part for part, settings in b["storage"]["postinstall"].items()
+        if part in CANDIDATES and settings["filesystem"] not in ("", "erofs"))
     if o.verify_control:
         verified = verify_candidate(o.base, b, b)
+        p["control_fstab"] = verified["fstab"]
+        print("::notice title=Peridot fstab::"+json.dumps(p["control_fstab"]), flush=True)
         p["control_verified_partitions"] = verified["verified_protected_partitions"]
         print("::notice title=Verified peridot control partitions::"+json.dumps(p["control_verified_partitions"]))
     if o.candidate:

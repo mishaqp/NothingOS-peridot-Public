@@ -1,0 +1,28 @@
+name: Read-only OrangeFox inspection
+on:
+  workflow_dispatch:
+  push:
+    branches: [research/peridot-policy]
+    paths: ['.github/workflows/orangefox-audit.yml', 'tools/orangefox_audit.py']
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tests -v
+      - name: Inspect third-party pinned OrangeFox example without executing it
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends liblz4-1 openssl
+          w="$RUNNER_TEMP/fox-inspection"
+          mkdir -m 700 "$w"
+          python3 -m tools.resumable_download 'https://downloads.sourceforge.net/project/recovery-for-xiaomi-devices/peridot/OrangeFox-R12.0_7_crypto-peridot.zip' "$w/recovery.zip" --size 56565915 --sha256 f0f04589b68fe096b6ff1fb522bc1b3598d1cb15d3692615b5e9607de30e62b0
+          python3 -m tools.orangefox_audit "$w/recovery.zip"
+      - name: Remove temporary recovery archive
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/fox-inspection"

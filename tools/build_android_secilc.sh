@@ -14,5 +14,6 @@ tar -xzf source.tar.gz --strip-components=1 -C src
 cd src
 make -C libsepol/src -j4 libsepol.a CFLAGS=-O2
 cc -DANDROID -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -Ilibsepol/include -Ilibsepol/cil/include secilc/secilc.c libsepol/src/libsepol.a -o ../secilc
+cc -O2 -Wall -Ilibsepol/include "$root/tools/policy_check.c" libsepol/src/libsepol.a -o ../peridot-policy-check
 python3 "$root/tests/camera_compiler_smoke.py" ../secilc
 echo "Android 26Q2 external/selinux $rev"
