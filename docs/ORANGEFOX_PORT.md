@@ -9,7 +9,7 @@ The full unadapted hybrid still fails policy compilation. No permissive policy
 or signature bypass is permitted.
 
 Before generating any recovery package:
-- Verify the user-installed exact crDroid build, exact OrangeFox peridot version and slot/snapshot state, using read-only diagnostics.
+- Identify the installed OS, exact OrangeFox peridot version and slot/snapshot state using read-only diagnostics. The crDroid OTA is a reference. The two Neoteric packages and the two OrangeFox archives are tracked separately in the [storage](PERIDOT_STORAGE.md) and [recovery](KYNE_AUDIT.md) audits.
 - Resolve HAL/client and split-policy compatibility, confirm kernel and device-specific firmware.
 - Ensure AVB and OTA signing are correct for the supported device and recovery; do not copy donor boot, firmware, AVB chain or raw super.
 - Review actual security patch level and rollback constraints. Do not falsify patch-level metadata.

@@ -1,4 +1,7 @@
-# Port adaptation plan — 2026-12-19
+# Historical port adaptation plan — 2026-12-19
+
+This records the initial interface scan. See [current status](../PORT_STATUS.md)
+and [roadmap](ROADMAP.md) for subsequent checks and unresolved issues.
 
 Source: completed [interface research run 50502944328](https://github.com/mishaqp/NothingOS-peridot-Public/actions/runs/50502944328), artifact 17321217948 (archive SHA-256 5894bd8a46f4e8fa773d99dd36618205d8f0d3b703c5747df135fa6b25d8632a).
 

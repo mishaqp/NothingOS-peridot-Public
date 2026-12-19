@@ -186,3 +186,65 @@ The same assertions are exercised on a framework-only case and a case that
 requires editing a hardware declaration. The second case must leave no overlay.
 The checker reads the binary policy with libsepol. It never loads it into the
 kernel. Label validation does not exercise domain transitions at boot.
+
+## Tracing permissive declarations to the build configuration
+
+The public [peridot BoardConfig](https://github.com/crdroidandroid/android_device_xiaomi_peridot/blob/c3000231e21c0a8da00cd08a8583fa3d9617baf6/BoardConfig.mk#L206-L228)
+selects pineapple and includes the Qualcomm vendor policy. No direct
+`permissive` statement was found in the 47 device-local TE files in that
+revision. The [November manifest](https://github.com/crdroidandroid/android/blob/823087de2860e9fb1f1cd7ce8493693ace73e7ad/snippets/lineage.xml#L81-L96)
+links the vendor selection makefile. It maps [pineapple to the 6.1 family](https://github.com/LineageOS/android_hardware_qcom-caf_common/blob/3100e16041d34c9720d2591fd0492b6516fac9a2/qcom_defs.mk#L14)
+and [selects the sm8650 policy directory](https://github.com/LineageOS/android_hardware_qcom-caf_common/blob/3100e16041d34c9720d2591fd0492b6516fac9a2/os_pickup_sepolicy_vndr.mk#L9-L10).
+This is the upstream directory name used by the peridot configuration.
+The hardware and kernel remain those of peridot.
+
+The [vendor makefile](https://github.com/LineageOS/android_device_qcom_sepolicy_vndr/blob/3d37d21988dcc27bacefc37bb469b628d5790322/SEPolicy.mk#L26-L47)
+includes test policy directories only for userdebug or eng. The
+[generic tests](https://github.com/LineageOS/android_device_qcom_sepolicy_vndr/tree/3d37d21988dcc27bacefc37bb469b628d5790322/generic/vendor/test)
+and [QVA tests](https://github.com/LineageOS/android_device_qcom_sepolicy_vndr/tree/3d37d21988dcc27bacefc37bb469b628d5790322/qva/vendor/test)
+contain six candidate declarations. The [device policy](https://github.com/crdroidandroid/android_device_crdroid_sepolicy/blob/b5b91f8e77e99a310109a630b40153eeb35083d7/common/sepolicy.mk#L12-L16)
+contributes private system_ext rules including the conditional
+[backuptool](https://github.com/crdroidandroid/android_device_crdroid_sepolicy/blob/b5b91f8e77e99a310109a630b40153eeb35083d7/common/private/backuptool.te#L9-L11)
+and [recovery](https://github.com/crdroidandroid/android_device_crdroid_sepolicy/blob/b5b91f8e77e99a310109a630b40153eeb35083d7/common/private/recovery.te#L1-L4)
+declarations. The [platform su declaration](https://github.com/crdroidandroid/android_system_sepolicy/blob/7b39d96034a43483e677206a40eb39ce774cb27b/private/su.te#L141-L146)
+is outside the preceding debug macro in this snapshot.
+
+These are source hypotheses based on revisions available by the end of
+8 November UTC. The exact build manifest and any local changes are unknown.
+The [comparison](../tools/policy_sources.py) checks the selected split CIL
+against the public sets per partition after the signature check. It reports
+counts, exact set equality and selected build types. An unknown domain never
+matches solely because the counts agree. It neither edits the policy nor
+identifies an active boot-time policy. Run on the [pinned crDroid input](SOURCES.md)
+with the tools from the [signature workflow](../.github/workflows/trust-audit.yml).
+
+```sh
+w=$(mktemp -d)
+python3 -m tools.trust_audit "$BASE_ZIP" --work "$w" --check-policy-sources
+```
+
+[Run 50553792799](https://github.com/mishaqp/NothingOS-peridot-Public/actions/runs/50553792799)
+found all six expected vendor declarations and the expected platform
+declaration. All five partitions reported the `user` build type. The
+observed CIL therefore warrants checking the actual build inputs even
+when the advertised build type appears suitable.
+
+The first system_ext hypothesis matched only one of two declarations.
+It included a recovery-only declaration for a normal-boot policy and
+missed the [additional QSSI source directory](https://github.com/LineageOS/android_device_qcom_sepolicy_vndr/blob/3d37d21988dcc27bacefc37bb469b628d5790322/SEPolicy.mk#L12-L14).
+The revised comparison uses `backuptool` and the conditional
+[qti-testscripts declaration](https://github.com/LineageOS/android_device_qcom_sepolicy/blob/a8385f33b31aac5ba7f001413f4d67c7c9bf632e/generic/private/qti-testscripts.te#L28-L35).
+The source references identify public policy inputs for review. No upstream
+files were incorporated into this repository.
+
+[Run 50554159442](https://github.com/mishaqp/NothingOS-peridot-Public/actions/runs/50554159442)
+confirmed exact set equality for all five selected partitions. The control
+has one explicit permissive declaration in system, two in system_ext, six in
+vendor, none in product or odm. These nine declarations agree with the
+libsepol count on the compiled control. This narrows the source review to
+specific files. It does not establish that the public revisions generated
+the OTA or that changing the reported build type will change the policy.
+For a reproducible build, verify the actual policy build variant, exclude
+debug-only inputs from the release, check any unconditional declarations
+at source, then repeat strict compilation and compare all hardware bytes.
+Do not edit the advertised properties to simulate a production build.

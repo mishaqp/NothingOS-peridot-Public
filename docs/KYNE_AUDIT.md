@@ -26,7 +26,7 @@
 
 Установщик зависит от конкретного семейства OrangeFox. [RI4](https://github.com/Kyne0328/peridot-hyperos4-port/blob/26d2129f0e2eda9b4e06ab66c09dee3c9d3521d4/tools/installer-ri4/update_orangefox.py#L40-L66) и [RI5](https://github.com/Kyne0328/peridot-hyperos4-port/blob/26d2129f0e2eda9b4e06ab66c09dee3c9d3521d4/tools/installer-ri5/rebuild_native.py#L78-L95) используют конкретные версии комплектов bootctl и библиотек. Параметры проверки подписи, доверенные сертификаты, автоматическая переустановка recovery и скрипты до/после обновления могут изменять результат независимо от внутреннего установщика. Поведение [специально подготовленной пары RI3](https://github.com/Kyne0328/peridot-hyperos4-port/blob/26d2129f0e2eda9b4e06ab66c09dee3c9d3521d4/tools/installer-ri3/recovery-pair/freeze_contract.py#L5-L12) нельзя распространять на произвольный OrangeFox. Прямые сценарии записи, изменение защиты и обход классификации пакета в проект не переносятся.
 
-## Статический анализ примера OrangeFox
+## Статический анализ OrangeFox для peridot
 
 [Идентификатор архива из проекта Kyne](https://github.com/Kyne0328/peridot-hyperos4-port/blob/26d2129f0e2eda9b4e06ab66c09dee3c9d3521d4/tools/installer-ri3/acquire_official_recovery.py#L4-L9) относится к `OrangeFox-R12.0_7_crypto-peridot.zip` размером 56 565 915 байт. SHA-256 `f0f04589b68fe096b6ff1fb522bc1b3598d1cb15d3692615b5e9607de30e62b0` взят из стороннего проекта. Это пример для сравнения. Пользовательская версия OrangeFox, её конфигурация и подлинность релиза по этому хэшу не установлены.
 
@@ -40,7 +40,7 @@ python3 -m tools.orangefox_audit "$ORANGEFOX_ZIP"
 
 ### Проверенный образ R12.0_9_crypto
 
-На момент повторного запроса в [каталоге зеркала](https://sourceforge.net/projects/recovery-for-xiaomi-devices/files/peridot/) отсутствовал R12.0_7. Для отдельной версии `OrangeFox-R12.0_9_crypto-peridot.zip` от 19 ноября 2026 года в метаданных каталога указан SHA-256 `79836e10a864492f1762b68ef8ec8bd3b32112d587176d2f33f51c0d676be8ab`. [RSS того же проекта](https://sourceforge.net/projects/recovery-for-xiaomi-devices/rss?path=/peridot) сообщает размер 58 402 138 байт, запись 69099944. Это два представления одного стороннего источника. Подлинность у издателя и совпадение с recovery конкретного телефона не подтверждены.
+На момент повторного запроса в [каталоге зеркала](https://sourceforge.net/projects/recovery-for-xiaomi-devices/files/peridot/) отсутствовал R12.0_7. Для отдельной версии `OrangeFox-R12.0_9_crypto-peridot.zip` в записи зеркала от 19 ноября 2026 года указан SHA-256 `79836e10a864492f1762b68ef8ec8bd3b32112d587176d2f33f51c0d676be8ab`. Дата записи зеркала может отличаться от даты выпуска. [RSS того же проекта](https://sourceforge.net/projects/recovery-for-xiaomi-devices/rss?path=/peridot) сообщает размер 58 402 138 байт, запись 69099944. Это два представления одного стороннего источника. Подлинность у издателя и совпадение с recovery конкретного телефона не подтверждены.
 
 [Проверка 50551178329](https://github.com/mishaqp/NothingOS-peridot-Public/actions/runs/50551178329) сверила оба параметра и разобрала загруженный образ. [Загрузчик](../tools/orangefox_fetch.py) принимает только одну явно указанную версию, не заменяет её другой и отклоняет несовпадающие размер или SHA-256. Для воспроизведения нужен приватный рабочий каталог вне репозитория и `curl`. В этом примере открытый ключ сверяется с [подписанной контрольной OTA crDroid](https://github.com/mishaqp/NothingOS-peridot-Public/actions/runs/50550717397).
 
@@ -59,6 +59,34 @@ python3 -m tools.orangefox_audit "$w/recovery.zip" --ota-spki-sha256 9d937edbed8
 | otacerts.zip | Два SPKI SHA-256 — `0848ca38cb604887cea216a7f39d7dd62bad20b513cfdeff357ece4e731d6372` и `ef57b690165cb561b5026922c00d2d6574e8b184fa7d161e076f06e06e6d35db`. Ни один не совпадает с ключом контрольной OTA. Отдельный файл публичного ключа payload по проверенным именам не найден. |
 
 Вторая запись в хранилище совпадает по SPKI и SHA-256 сертификата DER (`a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc`) с [публичным тестовым сертификатом Android](https://github.com/LineageOS/android_build/blob/90d006387398ae6899145e6531a304500cfa0f70/target/product/security/testkey.x509.pem). Для сравнения использован только открытый сертификат. Этот ключ непригоден как основание доверия к выпускаемой OTA. Поведение проверки подписей конкретного recovery при установке также требует подтверждения. **Образ R12.0_9_crypto не допускается для испытания нашего ZIP.**
+
+### Проверенный образ R12.0_10_crypto
+
+[Задача 155983217387](https://github.com/mishaqp/NothingOS-peridot-Public/actions/runs/50552082242/job/155983217387) получила архив через [каталог OrangeFox для peridot](https://orangefox.download/device/peridot). Запись API `6b208883cb737b8c7c628809` содержит ссылки на загрузку. SHA-256 рассчитан по скачанным байтам и совпал с заранее зафиксированным значением `7d483a88a6f34d684bdb81036cf33aeeb18cbf919bf533737d17d6f1d254f63b`. Повторная загрузка требует также совпадения размера 58 236 931 байт и идентификатора записи. Эти проверки идентифицируют конкретный архив. Они не подтверждают подпись издателя или совпадение с установленным recovery.
+
+| Проверка | Сравнение с [R12.0_9_crypto в том же запуске](https://github.com/mishaqp/NothingOS-peridot-Public/actions/runs/50552082242/job/155983217639) |
+| --- | --- |
+| Образ | `recovery.img` размером 104 857 600 байт, SHA-256 `e49e78fb26b63ca4bfb60767c3d4f455e19508bfd8eb61eeb413cae8760fb6f5`. Заголовок Android v4, ядро отсутствует. В ramdisk 4 014 обычных файлов. |
+| ELF | Изменились SHA-256 `recovery`, `bootctl`, `snapuserd`, `update_engine_sideload` и `libboot_control_client.so`. Совпадение обнаруженных строк A/B не гарантирует одинаковое поведение кода. |
+| Разделы | Совпали SHA-256 проверенных fstab и twrp.flags. Для data видны те же варианты F2FS и MIFS. Наличие описания ФС не подтверждает возможность её монтирования. |
+| Доверие | Встроенная подпись AVB отсутствует, алгоритм 0. Содержимое otacerts.zip совпало по SHA-256, остались публичный тестовый ключ и отсутствие ключа контрольной OTA. |
+| Сценарии | Оба описанных ниже сценария совпали по SHA-256. Сохранились риски изменения сообщаемого SPL, удаления состояния OTA и записи recovery обоих слотов. |
+
+[Повторный анализ](https://github.com/mishaqp/NothingOS-peridot-Public/actions/runs/50552406985/job/155984232051) подтвердил размер и полное имя `OrangeFox-R12.0_10_crypto-peridot.zip` в каталоге. В первом отчёте анализатор сократил имя до `R12.0_10-peridot`. Сверка SHA-256 подтверждает, что проверялся один и тот же архив.
+
+**Для R12.0_10_crypto сохраняются все шесть блокирующих замечаний.** Проверять установку ZIP на этом recovery пока нельзя. Воспроизвести статическую проверку можно в новом временном каталоге.
+
+```sh
+w=$(mktemp -d)
+python3 -m tools.orangefox_fetch "$w/recovery.zip" --version 10
+python3 -m tools.orangefox_audit "$w/recovery.zip" --version 10 --ota-spki-sha256 9d937edbed8c00409fa32186cd701aec99e3e3a08a924dfd34a42a4f528c0da2
+```
+
+### Synthetic password
+
+Версия заголовка загрузочного образа не связана с версией synthetic password. [Формат v4 в Android](https://github.com/PixelOS-AOSP/android_frameworks_base/blob/b1df8c1a6074b404e433be89213cfb7df952a1a8/services/core/java/com/android/server/locksettings/SyntheticPasswordManager.java#L1298) упоминается в исходниках платформы. Для статической проверки в ELF из ramdisk используем только признаки диагностических сообщений из [патча для другого устройства](https://github.com/r0xx3z/recovery_device_xiaomi_agate-OFRP/blob/d11fd23722af6f71b772adccd29ab5b5f14780c1/patches/vold_sp_v4.patch#L27-L30) и [отдельного изменения TWRP](https://github.com/leegarchat/twrp_device_google_pixels/commit/94bad513f73b19707fce7008e2fd117192fa981f). Наличие сообщения о v4 не подтверждает корректность реализации. Разработчики могут убрать диагностические строки при сборке, поэтому их отсутствие тоже не даёт окончательного ответа. Отчёт содержит количества и хэши ELF. Чтение данных телефона, ключей и проверка расшифровки не проводились.
+
+В [R12.0_9_crypto](https://github.com/mishaqp/NothingOS-peridot-Public/actions/runs/50552549656/job/155984673613) два ELF содержат сообщение о v2 и v3. В [R12.0_10_crypto](https://github.com/mishaqp/NothingOS-peridot-Public/actions/runs/50552549656/job/155984673074) описание выпуска упоминает synthetic password v4. В двух ELF остались общие упоминания, но прежняя строка о v2 и v3 исчезла. Обе проверенные формы сообщения о v4 отсутствуют в обоих архивах. Поддержка v4 остаётся неподтверждённой. Отдельно предстоит установить, какой формат использует выбранная версия Nothing OS.
 
 ### Сценарии, влияющие на безопасность
 

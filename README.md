@@ -12,7 +12,10 @@ Experimental, community research for POCO F6 (peridot). **No flashable ROM exist
 ## Port work
 
 See the [verified baseline and native dependencies](docs/STAGE_9.md),
-[SELinux adaptation](docs/POLICY_EXPERIMENT.md), [Android 17 VINTF checks](docs/VINTF_PREFLIGHT.md)
+[SELinux adaptation](docs/POLICY_EXPERIMENT.md), [Android 17 VINTF checks](docs/VINTF_PREFLIGHT.md),
+[framework and device integration](docs/FRAMEWORK_CLIENTS.md),
+[peridot hardware](docs/PERIDOT_DEVICES.md), [partition layout](docs/PERIDOT_STORAGE.md),
+[KyneOS and recovery audit](docs/KYNE_AUDIT.md)
 and [OrangeFox full OTA requirements](docs/ORANGEFOX_PORT.md).
 The target is one signed A/B OTA ZIP. No workflow in this repository creates
 an installer. The donor security patch level predates that of the pinned
@@ -26,6 +29,16 @@ The report compares OTA metadata, payload partitions, sizes and hypothetical gro
 ## Local tests
 ```sh
 python3 -m unittest discover -s tests -v
+```
+
+For the complete local checks, put Android 17 avbtool, OpenSSL, the
+[pinned policy tools](docs/POLICY_EXPERIMENT.md), Android Build Tools
+and JDK tools on PATH. The SDK test uses a disposable code-free APK.
+See [Toolkit CI](.github/workflows/ci.yml) for tool setup.
+
+```sh
+python3 -m unittest discover -s tests -p '*_integration.py' -v
+python3 tests/camera_compiler_smoke.py "$(command -v secilc)"
 ```
 
 See [stage 9 results](docs/STAGE_9.md), [sources](docs/SOURCES.md) and [roadmap](docs/ROADMAP.md). No proprietary images or flash packages in this repository.
