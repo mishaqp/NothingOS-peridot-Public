@@ -32,7 +32,7 @@ jobs:
         run: |
           w="$RUNNER_TEMP/port-audit"
           test "$(df -Pk "$w" | awk 'NR==2 {print $4}')" -ge 24000000
-          python3 -m tools.resumable_download 'https://downloads.sourceforge.net/project/yukiverse/neoteric/peridot/Neoteric-OS_peridot-5.0-20261206_082438.zip' "$w/neoteric.zip" --size 3966479781 --sha256 4ea52571b9ee7bfa5374b86e40ce839bff4627e6bd43f6f829093aa4f8580236
+          python3 -m tools.resumable_download 'https://downloads.sourceforge.net/project/yukiverse/neoteric/peridot/Neoteric-OS_peridot-5.0-20261206_120951.zip' "$w/neoteric.zip" --size 3965528226 --sha256 2166c75da5b1d970b278cdfb2c1b043ce78ccc62f5291bb0871dc8c3d79ea444
       - name: Compare OTA, AVB, fstab and kernel without modifying the reference
         run: python3 -m tools.neoteric_audit "$RUNNER_TEMP/port-audit/neoteric.zip"
       - name: Remove all private files

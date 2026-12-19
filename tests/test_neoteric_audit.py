@@ -15,7 +15,7 @@ def reference():
     layout = {"partitions": partitions,
               "groups": [{"name": "qti_dynamic_partitions", "max_size": 9122611200,
                           "partitions": sorted(ref.DYNAMIC)}]}
-    storage = {"payload_spl": ref.SPL, "protobuf_checked": True, "max_timestamp": ref.TIMESTAMP,
+    storage = {"payload_spl": ref.SPL, "protobuf_checked": True, "max_timestamp": ref.PUBLISHED - 500,
                "virtual_ab": {"snapshot_enabled": True}, "nonzero_cow_hints": 0, "cow_hint_bytes": 0,
                "postinstall": {}}
     return {"device": "peridot", "sdk": "37", "ota_type": "AB", "security_patch": ref.SPL,
@@ -47,6 +47,10 @@ class NeotericTests(unittest.TestCase):
         self.assertTrue(summary["newer_spl_than_crdroid"])
         self.assertTrue(summary["newer_spl_than_donor"])
         self.assertFalse(summary["snapshot_space_verified"])
+        self.assertTrue(summary["timestamp_in_release_window"])
+        inspect.return_value = deepcopy(baseline)
+        inspect.return_value["storage"]["max_timestamp"] = ref.PUBLISHED + 1
+        self.assertFalse(ref.inspect_reference(self.path)[1]["timestamp_in_release_window"])
         for attr, value in (("device", "marble"), ("sdk", "36"), ("security_patch", "2026-11-01")):
             inspect.return_value = {**baseline, attr: value}
             with self.assertRaisesRegex(ValueError, "metadata mismatch"):
@@ -81,7 +85,7 @@ class NeotericTests(unittest.TestCase):
     def test_reference_never_authorizes_flash(self, inspect, signatures, hardware, notice):
         with zipfile.ZipFile(self.path, "w") as archive:
             archive.writestr("payload.bin", b"fixture")
-        inspect.return_value = (reference(), {"channel_timestamp_matches": True})
+        inspect.return_value = (reference(), {"timestamp_in_release_window": True})
         signatures.return_value = {"whole_file_verified": True, "payload_metadata_verified": True,
                                    "payload_verified": True, "avbtool_verified": True}
         hardware.return_value = {"mismatches": []}

@@ -13,15 +13,19 @@ from tools.payload_extract import extract_partition, manifest
 from tools.recovery_preflight import inspect_ota
 from tools.recovery_storage import (DYNAMIC, inspect_fstab, inspect_logical_image, ramdisk_fstabs,
                                     vendor_fstab)
-from tools.trust_audit import ERRORS, avb, ota_key, payload_signatures, whole_file
+from tools.trust_audit import ERRORS, inspect_signatures
+from tools.candidate_trust import blockers
 from tools.vintf_inputs import api_properties, xml_files
 from tools.vintf_preflight import kernel_metadata
 
-# Inventor365/evolution-peridot@5887edb1d70364d94c3e92872b27b48d5696d03d/peridot.json
-SIZE = 3966479781
-SHA256 = "4ea52571b9ee7bfa5374b86e40ce839bff4627e6bd43f6f829093aa4f8580236"
+# Separate SourceForge reference, file ID 69818990, build 20261206_120951.
+# The Yuki JSON describes the missing 082438 build. Never apply its pin or
+# exact timestamp to this release. No automatic fallback between the two.
+SIZE = 3965528226
+SHA256 = "2166c75da5b1d970b278cdfb2c1b043ce78ccc62f5291bb0871dc8c3d79ea444"
 SPL = "2026-11-05"
-TIMESTAMP = 1796545338
+# Start of release day and published time in the SourceForge RSS feed, UTC.
+RELEASE_START, PUBLISHED = 1796515200, 1796559246
 # Pinned crDroid and Nothing OS references, see docs/PERIDOT_STORAGE.md and docs/STAGE_9.md.
 CRDROID_SPL = "2026-11-01"
 DONOR_SPL = "2026-09-01"
@@ -58,7 +62,7 @@ def inspect_reference(path):
     if headroom < 0:
         raise ValueError("external OTA dynamic partition overflow")
     return ota, {"sdk": ota["sdk"], "spl": SPL, "payload_timestamp": storage["max_timestamp"],
-                 "channel_timestamp_matches": storage["max_timestamp"] == TIMESTAMP,
+                 "timestamp_in_release_window": RELEASE_START <= storage["max_timestamp"] <= PUBLISHED,
                  "newer_spl_than_crdroid": date.fromisoformat(SPL) > date.fromisoformat(CRDROID_SPL),
                  "newer_spl_than_donor": date.fromisoformat(SPL) > date.fromisoformat(DONOR_SPL),
                  "partitions": len(parts), "remaining_group_bytes": headroom,
@@ -68,33 +72,18 @@ def inspect_reference(path):
 
 
 def signatures(archive, payload, work):
-    result = {"ota_spki_sha256": None, "whole_file_verified": False,
-              "payload_metadata_verified": False, "payload_verified": False,
-              "avbtool_verified": False, "trusted_by_device": False, "all_vbmeta_flags_zero": None}
-    try:
-        result["ota_spki_sha256"] = ota_key(archive, work)
-    except ERRORS:
-        pass
-    else:
-        try:
-            result["whole_file_verified"] = whole_file(archive, work)
-        except ERRORS:
-            pass
-        try:
-            result["payload_metadata_verified"], result["payload_verified"] = payload_signatures(payload, work)
-        except ERRORS:
-            pass
-    try:
-        info = avb(payload, work)
-        result["avbtool_status"] = info["avbtool_status"]
-        result["avbtool_verified"] = info["avbtool_verified"]
-        result["chain_keys_match"] = info["chain_keys_match"]
-        result["all_vbmeta_flags_zero"] = info.get("all_vbmeta_flags_zero")
-        result["vbmeta"] = {part: {field: item[field] for field in
-                                   ("flags", "algorithm", "rollback_index", "rollback_location", "chain")}
-                            for part, item in info["images"].items()}
-    except ERRORS:
-        result["avbtool_status"] = "unreadable"
+    report = inspect_signatures(archive, work, payload, "neoteric_120951_only")
+    info = report["avb"]
+    result = {key: report[key] for key in ("ota_spki_sha256", "whole_file_verified",
+                                          "payload_metadata_verified", "payload_verified", "errors")}
+    result.update(trusted_by_device=False, avbtool_verified=info["avbtool_verified"],
+                  avbtool_status=info.get("avbtool_status", "unreadable"),
+                  all_vbmeta_flags_zero=info.get("all_vbmeta_flags_zero"),
+                  chain_keys_match=info.get("chain_keys_match", False),
+                  differences_from_candidate_requirements=blockers(report))
+    result["vbmeta"] = {part: {field: item[field] for field in
+                               ("flags", "algorithm", "rollback_index", "rollback_location", "chain")}
+                        for part, item in info.get("images", {}).items()}
     return result
 
 
@@ -179,7 +168,7 @@ def audit(archive):
         notice("signatures", trust)
         device = hardware(payload, work, ota)
         notice("peridot comparison", device)
-    complete = (summary["channel_timestamp_matches"] and not device["mismatches"]
+    complete = (summary["timestamp_in_release_window"] and not device["mismatches"]
                 and all(trust[key] for key in ("whole_file_verified", "payload_metadata_verified",
                                              "payload_verified", "avbtool_verified")))
     notice("scope", {"reference_self_consistent": complete, "reference_only": True, "flash_allowed": False,
