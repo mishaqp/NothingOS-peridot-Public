@@ -14,16 +14,20 @@ PROTO = "META-INF/com/android/metadata.pb"
 FRAMEWORK = {"product", "system", "system_ext"}
 DYNAMIC = FRAMEWORK | {"odm", "system_dlkm", "vendor", "vendor_dlkm"}
 SOURCE_FSTAB = "1ce04368552e228242ffc4b30c93b45d0712c65e8d17084bf64ec1cb0ebbd0a1"
+POSTINSTALL = {"system": "system/bin/otapreopt_script", "vendor": "bin/checkpoint_gc"}
 
 
 def check_paths(entries):
     """Reject alternate installers, ambiguous paths and special files before parsing."""
+    if len(entries) > 1024:
+        raise ValueError("unexpectedly large A/B OTA directory")
     seen, regular = set(), set()
     for entry in entries:
         path = entry.filename
         key = path.removesuffix("/").lower()
         parts = key.split("/")
-        if (path != entry.orig_filename or key in seen or not re.fullmatch(r"[a-z0-9._+/@-]+", key)
+        if (path != entry.orig_filename or key in seen or len(parts) > 16 or len(path) > 512
+                or not re.fullmatch(r"[a-z0-9._+/@-]+", key)
                 or any(component in ("", ".", "..") for component in parts)
                 or stat.S_IFMT(entry.external_attr >> 16) not in (0, stat.S_IFREG, stat.S_IFDIR)):
             raise ValueError("ambiguous or unsafe OTA ZIP path")
@@ -76,6 +80,14 @@ def check_update_flags(meta, props, proto):
                 "post-build-incremental": scalar(post, 3, 2, b"").decode()}
     if any(not value or meta.get(key) != value for key, value in expected.items()):
         raise ValueError("OTA text and protobuf postconditions differ")
+    tables = {}
+    for pair in values(proto, 4, 2):
+        key = scalar(pair, 1, 2, b"").decode()
+        if key in tables:
+            raise ValueError("ambiguous protobuf streaming table")
+        tables[key] = scalar(pair, 2, 2, b"").decode().strip()
+    if tables != {key: meta[key] for key in ("ota-property-files", "ota-streaming-property-files") if key in meta}:
+        raise ValueError("OTA text and protobuf streaming tables differ")
     return True
 
 
@@ -104,6 +116,8 @@ def payload_storage(manifest, meta):
             fs = scalar(part, 4, 2, b"").decode("ascii")
             if fs not in ("ext4", "erofs", ""):
                 raise ValueError("unsupported postinstall filesystem")
+            if scalar(part, 3, 2, b"").decode() != POSTINSTALL.get(label):
+                raise ValueError("unexpected postinstall program")
             postinstall[label] = {"filesystem": fs, "optional": flag(part, 9)}
     return {"virtual_ab": settings, "nonzero_cow_hints": sum(bool(v) for v in estimates.values()),
             "cow_hint_bytes": sum(estimates.values()), "snapshot_space_verified": False,
@@ -116,12 +130,45 @@ def check_storage_profile(base, candidate):
         raise ValueError("missing linked Android 17 OTA metadata")
     if new["max_timestamp"] < old["max_timestamp"]:
         raise ValueError("older OTA timestamp")
+    if new["postinstall"].keys() != old["postinstall"].keys():
+        raise ValueError("unexpected postinstall partition set")
     if not new["virtual_ab"]["snapshot_enabled"] or new["virtual_ab"] != old["virtual_ab"]:
         raise ValueError("candidate snapshot or Virtual A/B settings differ from peridot")
     groups = candidate["layout"]["groups"]
     if (len(groups) != 1 or groups[0]["name"] != "qti_dynamic_partitions"
             or groups[0]["max_size"] != 9122611200 or sorted(groups[0]["partitions"]) != sorted(DYNAMIC)):
         raise ValueError("unexpected peridot dynamic partition profile")
+
+
+def inspect_logical_image(image, part, ota):
+    """Cross-check reconstructed filesystem, build properties and postinstall metadata."""
+    reader = Reader(image)
+    if reader.format not in ("ext4", "erofs"):
+        raise ValueError("unsupported logical filesystem")
+    status = {"filesystem": reader.format}
+    action = ota["storage"]["postinstall"].get(part)
+    if action:
+        if action["filesystem"] and action["filesystem"] != reader.format:
+            raise ValueError("postinstall filesystem differs from actual image")
+        if not reader.read("/" + POSTINSTALL[part]):
+            raise ValueError("missing or unreadable postinstall program")
+        status["postinstall_present"] = True
+    if part == "system":
+        required = {"ro.build.version.sdk": ota["sdk"],
+                    "ro.build.version.security_patch": ota["security_patch"],
+                    "ro.build.date.utc": str(ota["storage"]["max_timestamp"])}
+        seen = set()
+        for path in ("/system/build.prop", "/build.prop", "/etc/build.prop"):
+            for line in (reader.read(path) or b"").decode(errors="replace").splitlines():
+                key, sep, value = line.partition("=")
+                if sep and key in required:
+                    if value.strip() != required[key]:
+                        raise ValueError("system properties contradict declared OTA version")
+                    seen.add(key)
+        if seen != required.keys():
+            raise ValueError("incomplete system version properties")
+        status["system_version_matches"] = True
+    return status
 
 
 def inspect_fstab(data):
@@ -228,7 +275,7 @@ def cpio_fstabs(raw):
     offset = 0
     while offset < len(raw):
         header = raw[offset:offset+110]
-        if len(header) != 110 or header[:6] != b"070701":
+        if not re.fullmatch(rb"070701[0-9a-fA-F]{104}", header):
             raise ValueError("unsupported ramdisk cpio header")
         size = int(header[54:62], 16)
         n = int(header[94:102], 16)
@@ -237,6 +284,8 @@ def cpio_fstabs(raw):
             raise ValueError("invalid ramdisk cpio bounds")
         filename = raw[offset+110:offset+109+n]
         if filename == b"TRAILER!!!":
+            if size or any(raw[pos:]):
+                raise ValueError("unexpected data at ramdisk trailer")
             return
         if filename.split(b"/")[-1] in (b"fstab.qcom", b"recovery.fstab"):
             if not 0 < size <= 65536 or not stat.S_ISREG(int(header[14:22], 16)):

@@ -21,7 +21,20 @@ jobs:
           sudo apt-get install -y --no-install-recommends liblz4-1 openssl
           w="$RUNNER_TEMP/fox-inspection"
           mkdir -m 700 "$w"
-          python3 -m tools.resumable_download 'https://downloads.sourceforge.net/project/recovery-for-xiaomi-devices/peridot/OrangeFox-R12.0_7_crypto-peridot.zip' "$w/recovery.zip" --size 56565915 --sha256 f0f04589b68fe096b6ff1fb522bc1b3598d1cb15d3692615b5e9607de30e62b0
+          for url in \
+            'https://sourceforge.net/projects/recovery-for-xiaomi-devices/files/peridot/OrangeFox-R12.0_7_crypto-peridot.zip/download' \
+            'https://master.dl.sourceforge.net/project/recovery-for-xiaomi-devices/peridot/OrangeFox-R12.0_7_crypto-peridot.zip' \
+            'https://netix.dl.sourceforge.net/project/recovery-for-xiaomi-devices/peridot/OrangeFox-R12.0_7_crypto-peridot.zip'
+          do
+            if curl -fsSL --max-filesize 56565915 --max-time 120 --proto '=https' --proto-redir '=https' "$url" -o "$w/recovery.zip" &&
+               echo 'f0f04589b68fe096b6ff1fb522bc1b3598d1cb15d3692615b5e9607de30e62b0  '"$w/recovery.zip" | sha256sum --check; then
+              exit 0
+            fi
+          done
+          exit 1
+      - name: Parse verified ramdisk, certificates and recovery hooks
+        run: |
+          w="$RUNNER_TEMP/fox-inspection"
           python3 -m tools.orangefox_audit "$w/recovery.zip"
       - name: Remove temporary recovery archive
         if: always()

@@ -11,8 +11,9 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from tools.compare_ota import payload_manifest, LIMIT, digest
 from tools.payload_extract import BASE_SHA, extract_partition, manifest
-from tools.recovery_storage import (PROTO, check_paths, check_storage_profile, check_update_flags,
-                                    inspect_fstab, payload_storage, ramdisk_fstabs, vendor_fstab)
+from tools.recovery_storage import (DYNAMIC, PROTO, check_paths, check_storage_profile, check_update_flags,
+                                    inspect_fstab, inspect_logical_image, payload_storage, ramdisk_fstabs,
+                                    vendor_fstab)
 
 CANDIDATES = ("system","product","system_ext")
 DONOR_REPORT_SHA = "c842f4dd044fb78d6c04e26e84fdbde007f46a17a94e358076ec4ed4f3965bca"
@@ -231,39 +232,54 @@ def check_preservation(base, candidate):
             "partition_bytes_verified": False, "flash_allowed": False}
 
 
-def verify_protected_bytes(archive, base, protected, *, check_fstabs=False):
-    """Reconstruct pinned hardware one partition at a time, keeping no image."""
-    ramdisks = {}
+def verify_protected_bytes(archive, base, protected, *, candidate=None):
+    """Reconstruct one partition at a time, keeping no image or program."""
+    ramdisks, logical = {}, {}
     vendor_table = None
     with zipfile.ZipFile(archive) as ota, ota.open("payload.bin") as payload:
         parts, offset, block = manifest(payload)
-        for part in protected:
-            expected = base["layout"]["partitions"][part]
+        # Iterate in payload order, minimizing ZipExtFile backwards seeks.
+        selected = set(protected)
+        if candidate:
+            selected.update(CANDIDATES)
+        if not selected <= parts.keys():
+            raise ValueError("missing partition in payload")
+        for part in parts:
+            if part not in selected:
+                continue
+            source = candidate if candidate and part in CANDIDATES else base
+            expected = source["layout"]["partitions"][part]
             with tempfile.TemporaryDirectory() as work:
                 image = Path(work)/"private.img"
                 sha = extract_partition(payload, parts[part], offset, block, image)
                 if sha != expected["sha256"] or image.stat().st_size != expected["size"]:
-                    raise ValueError("reconstructed partition differs from peridot: " + part)
-                if check_fstabs and part == "vendor":
+                    raise ValueError("reconstructed partition differs from reference: " + part)
+                if candidate and part in DYNAMIC:
+                    logical[part] = inspect_logical_image(image, part, candidate)
+                if candidate and part == "vendor":
                     vendor_table = vendor_fstab(image)
-                elif check_fstabs and part in ("vendor_boot", "recovery"):
+                elif candidate and part in ("vendor_boot", "recovery"):
                     ramdisks[part] = ramdisk_fstabs(image, part)
-    if check_fstabs:
+    if candidate:
         if not vendor_table:
             raise ValueError("no peridot vendor fstab")
         report = inspect_fstab(vendor_table)
+        if any(logical[p]["filesystem"] not in report["logical"][p] for p in DYNAMIC):
+            raise ValueError("fstab does not cover reconstructed filesystem")
         report["ramdisks"] = {part: {"fstab_count": len(files), "identical_to_vendor": files == [vendor_table]}
                               for part, files in ramdisks.items()}
-        return report
+        return report, logical
 
 
 def verify_candidate(archive, base, candidate):
     result = check_preservation(base, candidate)
     check_storage_profile(base, candidate)
     protected = result["matching_manifest_partitions"]
-    result["fstab"] = verify_protected_bytes(archive, base, protected, check_fstabs=True)
-    if not result["fstab"]["ramdisks"].get("vendor_boot", {}).get("identical_to_vendor"):
-        raise ValueError("first-stage fstab does not match vendor")
+    result["fstab"], result["logical_images"] = verify_protected_bytes(archive, base, protected,
+                                                                       candidate=candidate)
+    for part in ("vendor_boot", "recovery"):
+        if not result["fstab"]["ramdisks"].get(part, {}).get("identical_to_vendor"):
+            raise ValueError("ramdisk fstab does not match vendor")
     result["verified_protected_partitions"] = protected
     return result
 
@@ -290,6 +306,10 @@ def main():
     if o.verify_control:
         verified = verify_candidate(o.base, b, b)
         p["control_fstab"] = verified["fstab"]
+        p["control_logical_images"] = verified["logical_images"]
+        print("::notice title=Peridot logical images::"+json.dumps(p["control_logical_images"]), flush=True)
+        print("::notice title=Postinstall mismatch if donor reused unchanged::"+
+              json.dumps(p["donor_postinstall_fs_mismatch"]), flush=True)
         print("::notice title=Peridot fstab::"+json.dumps(p["control_fstab"]), flush=True)
         p["control_verified_partitions"] = verified["verified_protected_partitions"]
         print("::notice title=Verified peridot control partitions::"+json.dumps(p["control_verified_partitions"]))
@@ -302,4 +322,14 @@ def main():
     print("Flash allowed: false")
 
 if __name__=="__main__":
-    main()
+    try:
+        main()
+    except ValueError as error:
+        # Restrict Actions annotations to static, reviewed failure categories.
+        if str(error) in {"unexpected postinstall program", "missing or unreadable postinstall program",
+                          "postinstall filesystem differs from actual image", "unsupported logical filesystem",
+                          "system properties contradict declared OTA version", "incomplete system version properties",
+                          "OTA text and protobuf streaming tables differ", "ramdisk fstab does not match vendor",
+                          "unexpected data at ramdisk trailer", "fstab does not cover reconstructed filesystem"}:
+            print("::error title=Peridot storage check::" + str(error))
+        raise

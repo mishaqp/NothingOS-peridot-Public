@@ -55,6 +55,15 @@ class RecoveryInspectionTests(unittest.TestCase):
         self.assertEqual(rows[0], ["/system", "erofs", []])
         self.assertEqual(rows[1], ["/vendor", "ext4", ["avb", "first_stage_mount", "logical", "slotselect"]])
 
+    def test_pre_and_post_hook_risks_are_static_hints(self):
+        test = (b'# mkfs.f2fs /fixture/metadata\nfolder="/metadata/ota"\n'
+                b'rm "${folder}/sample"\nsetprop ro.build.version.security_patch TEST\n'
+                b'dd if=/fixture/image of="/fixture/recovery${slot}"\n')
+        self.assertEqual(fox.script_risks(test),
+                         ["changes_reported_spl", "removes_ota_metadata", "writes_recovery"])
+        self.assertEqual(fox.script_risks(b"dd if=/fixture/recovery of=/tmp/sample\n"
+                                          b"# rm /metadata/ota/example\nrm /tmp/test\n"), [])
+
     def test_bad_ramdisk_and_cpio_fail_closed(self):
         image = boot(entry("TRAILER!!!"))
         for bad in (image[:-1], image[:4100] + b"\xff"*4 + image[4104:], b""):

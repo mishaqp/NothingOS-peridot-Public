@@ -17,7 +17,7 @@ SHA256 = "f0f04589b68fe096b6ff1fb522bc1b3598d1cb15d3692615b5e9607de30e62b0"
 MIB = 1024**2
 MOUNTS = {"/data", "/metadata", "/system", "/system_ext", "/product", "/vendor",
           "/odm", "/system_dlkm", "/vendor_dlkm", "/super", "/recovery", "/boot",
-          "/init_boot", "/vendor_boot", "/vbmeta", "/vbmeta_system"}
+          "/init_boot", "/vendor_boot", "/vbmeta", "/vbmeta_system", "/mi_ext"}
 BINARIES = {
     "recovery", "bootctl", "update_engine_sideload", "update_engine", "snapuserd",
     "snapshotctl", "android.hardware.boot-service.qti.recovery", "libboot_control_qti.so",
@@ -134,10 +134,33 @@ def fstab_rows(data):
             continue
         flags = {v.split("=", 1)[0] for v in re.split(r"[,;\s]+", " ".join(fields[3:]))}
         keys = {"avb", "logical", "slotselect", "first_stage_mount", "fileencryption",
-                "metadata_encryption", "keydirectory", "inlinecrypt", "checkpoint", "formattable"}
-        result.append([mount, fs if fs in {"f2fs", "erofs", "ext4", "emmc", "auto"} else "other",
+                "metadata_encryption", "keydirectory", "inlinecrypt", "checkpoint", "formattable",
+                "wrappedkey", "nofail"}
+        result.append([mount, fs if fs in {"f2fs", "mifs", "erofs", "ext4", "emmc", "auto"} else "other",
                        sorted(flags & keys)])
     return result
+
+
+def script_risks(script):
+    """Conservative syntax hints only. Never expand shell variables or execute commands."""
+    risks = set()
+    ota_names = set()
+    for raw in script.splitlines():
+        line = raw.partition(b"#")[0].strip()
+        binding = re.fullmatch(rb"""([A-Za-z_]\w*)=["']?/metadata/ota/?["']?""", line)
+        if binding:
+            ota_names.add(binding[1])
+        if re.search(rb"\b(?:resetprop|setprop)\s+[^\n]*ro\.build\.version\.security_patch\b", line):
+            risks.add("changes_reported_spl")
+        if re.search(rb"(?:^|[;&| ])rm\s", line):
+            variables = re.findall(rb"\$\{?([A-Za-z_]\w*)", line)
+            if b"/metadata/ota" in line or ota_names.intersection(variables):
+                risks.add("removes_ota_metadata")
+        if re.search(rb"\bdd\s.*\bof=[^\s]*/recovery", line):
+            risks.add("writes_recovery")
+        if re.search(rb"\b(?:make_f2fs|mkfs\.f2fs|mke2fs)\s.*\/metadata\b", line):
+            risks.add("formats_metadata")
+    return sorted(risks)
 
 
 def openssl(args, data):
@@ -206,12 +229,14 @@ def summarize(image):
             if rows:
                 mounts.append({"kind": "twrp.flags" if name == "twrp.flags" else "fstab",
                                "sha256": sha(data), "rows": rows})
-        if name.endswith(".sh"):
+        if name.endswith(".sh") or "rom_flash" in name:
             live = b"\n".join(line for line in data.splitlines() if not line.lstrip().startswith(b"#"))
             markers = sorted(t for t in ("/metadata/ota", "reflash", "fox_backup", "afterromflash",
                                          "snapuserd", "update_engine_sideload") if t.encode() in live)
-            if markers:
-                scripts.append({"sha256": sha(data), "markers": markers})
+            risks = script_risks(live)
+            if markers or risks:
+                role = next((token for token in ("pre_rom_flash", "post_rom_flash") if token in name), "other")
+                scripts.append({"sha256": sha(data), "role": role, "markers": markers, "risks": risks})
     if "recovery" not in programs:
         raise ValueError("missing recovery executable")
     return {"image": {"sha256": sha(image), "bytes": len(image), "boot": header,
