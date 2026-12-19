@@ -1,0 +1,53 @@
+name: OrangeFox OTA preflight
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/recovery-preflight.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: recovery-preflight
+  cancel-in-progress: false
+jobs:
+  recovery-plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tests -v
+      - name: Reuse completed donor super metadata
+        uses: actions/download-artifact@v4
+        with:
+          name: super-research-metadata
+          run-id: 50453597133
+          github-token: ${{ github.token }}
+          path: donor-metadata
+      - name: Verify the pinned donor report
+        run: |
+          echo 'c842f4dd044fb78d6c04e26e84fdbde007f46a17a94e358076ec4ed4f3965bca  donor-metadata/super-compatibility.json' | sha256sum --check
+      - name: Download the known peridot OTA
+        run: |
+          mkdir -p "$RUNNER_TEMP/recovery-plan"
+          test "$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')" -ge 4000000
+          python3 -m tools.resumable_download 'https://downloads.sourceforge.net/project/crdroid/peridot/13.x/crDroidAndroid-17.0-20261108-peridot-v13.1.zip' "$RUNNER_TEMP/recovery-plan/base.zip" --size 2795536103 --sha256 ca30b3021a3da688c6277eb07460a2a04d4dbf04aa4eb29661a49572c3e2e071
+      - name: Verify OTA container and derive peridot partition plan
+        run: |
+          python3 -m tools.recovery_preflight "$RUNNER_TEMP/recovery-plan/base.zip" donor-metadata/super-compatibility.json --out output
+      - name: Publish only derived reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: orangefox-ota-metadata
+          path: |
+            output/base-recovery-ota.json
+            output/recovery-partition-plan.json
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Remove temporary ROM
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/recovery-plan"
