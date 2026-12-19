@@ -27,6 +27,7 @@ MARKERS = ["com.nothing.camera.postproc", "vendor.cnce.hardware.facsvc", "vendor
                                             "security.cryptoeng", "stability", "thermal",
                                             "wifi.hostapd", "wifi.supplicant")]
 PROPS = {"ro.product.device", "ro.product.mod_device", "ro.media.xml_variant.profiles", "ro.zygote",
+         "ro.mediaserver.64bit",
          "vendor.media.target_variant", "ro.vendor.qti.va_aosp.support", "ro.bluetooth.leaudio_offload.supported",
          "persist.bluetooth.leaudio_offload.disabled", "ro.vendor.localhbm.enable", "ro.build.type",
          "ro.build.version.security_patch", "ro.vendor.build.security_patch", "ro.control_privapp_permissions",
@@ -91,11 +92,11 @@ def manifest_summary(text):
         raise ValueError("missing package")
     result = {"pkg": pkg, "uid": field(sections[0][1], "sharedUserId"),
               "target": "", "required": [], "broadcasts": [], "provided": [],
-              "privileged": [], "requested": [], "unparsed_flags": 0}
+              "privileged": [], "requested": [], "unparsed_flags": 0, "sdk_excluded": [], "sdk_unknown": 0}
     for kind, attrs in sections:
         name = field(attrs, "name")
         if name and kind in ("uses-permission", "uses-permission-sdk-23", "uses-permission-sdk-m"):
-            result["requested"].append(name)
+            privapp_audit.request(result, name, attrs)
         if pkg == "android" and kind == "permission" and name:
             flag = privapp_audit.privileged(attrs.get("protectionLevel", "0"))
             if flag is None:
@@ -347,6 +348,8 @@ def compare(base, donor, property_output=None):
     notice("Retained overlay resource names", overlays)
     notice("Java package deltas", {"new_required_library_gaps": sorted(new-old)[:18],
             "new_configured_jar_gaps": sorted(missing-absent)[:15],
+            "conflicting_paths_by_partition": {part: sorted(k for k, v in data["libraries"].items()
+                                                            if v is None)[:15] for part, data in mixed.items()},
             "changed_shared_uid_signer_groups": {u: p[:12] for u, p in problems.items() if conflicts.get(u)!=p},
             "new_missing_overlay_targets": sorted({r["target"] for _, _, r in packages(hardware)
                 if r.get("target") in ids-newids})[:15], "flash_allowed": False})
@@ -371,7 +374,8 @@ def compare(base, donor, property_output=None):
                         if a.get(key) != b.get(key)}
     notice("Hardware related properties", {"differences": deltas,
             "retained": {part: hardware[part]["props"] for part in HARDWARE},
-            "zygote": {p: d["props"].get("ro.zygote") for p, d in mixed.items()}})
+            "zygote": {p: d["props"].get("ro.zygote") for p, d in mixed.items()},
+            "mediaserver": {p: d["props"].get("ro.mediaserver.64bit") for p, d in mixed.items()}})
     notice("Platform privileged permissions XML coverage", privapp_audit.compare(base, mixed))
     config = device_config.plan(base, donor)
     notice("Peridot config correction", config)

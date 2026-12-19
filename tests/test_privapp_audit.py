@@ -33,7 +33,7 @@ class PermissionAuditTests(unittest.TestCase):
         self.mixed = json.loads(json.dumps(self.base))
 
     def test_scoped_xml_and_privileged_flags(self):
-        self.assertEqual(audit.inventory(self.base)[0]["counts"], {"apks": 1, "listed": 1})
+        self.assertEqual(audit.inventory(self.base)[0]["counts"], {"apks": 1, "listed": 1, "sdk_unknown": 0})
         self.mixed["system"]["privapp_entries"] = self.mixed["product"]["privapp_entries"]
         self.mixed["product"]["privapp_entries"] = []
         self.assertEqual(audit.compare(self.base, self.mixed)["new_review_pairs"], 1)
@@ -55,6 +55,29 @@ class PermissionAuditTests(unittest.TestCase):
         self.assertIsNone(audit.privileged("@ref"))
         self.assertTrue(audit.privileged("3"))
         self.assertFalse(audit.privileged("0x10002"))
+
+    def test_numeric_sdk_bounds_are_inclusive_and_unreadable_bounds_stay_visible(self):
+        manifest = manifest_summary("""
+ E: manifest
+   A: package="test.demo"
+   E: uses-permission
+      A: android:name="android.permission.SCHEDULE_EXACT_ALARM"
+      A: android:maxSdkVersion(0x01010271)=(type 0x10)0x20
+   E: uses-permission
+      A: android:name="test.CURRENT"
+      A: android:minSdkVersion="37"
+      A: android:maxSdkVersion="37"
+   E: uses-permission
+      A: android:name="test.UNKNOWN"
+      A: android:maxSdkVersion="@ref"
+   E: uses-permission
+      A: android:name="test.FUTURE"
+      A: android:minSdkVersion="38"
+""")
+        self.assertEqual(manifest["sdk_unknown"], 1)
+        self.assertEqual(manifest["requested"], ["test.CURRENT", "test.UNKNOWN"])
+        self.assertEqual(manifest["sdk_excluded"], [["android.permission.SCHEDULE_EXACT_ALARM", 0, 32],
+                                                    ["test.FUTURE", 38, 2147483647]])
 
     def test_conflicting_jar_providers_across_and_within_xml(self):
         first = b'<library name="x" file="/system/framework/x.jar"/>'
