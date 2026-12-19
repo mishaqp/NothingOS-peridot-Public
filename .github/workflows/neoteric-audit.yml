@@ -1,0 +1,40 @@
+name: Check independent Neoteric 5.0 peridot reference
+on:
+  workflow_dispatch:
+  push:
+    branches: [research/peridot-policy]
+    paths: ['.github/workflows/neoteric-audit.yml', 'tools/neoteric_audit.py']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      LC_ALL: C
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tests -v
+      - name: Install host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openssl e2fsprogs erofs-utils lz4
+          mkdir -m 700 "$RUNNER_TEMP/port-audit"
+          cd "$RUNNER_TEMP/port-audit"
+          curl --retry 3 -fsSL --proto '=https' --proto-redir '=https' --max-filesize 500000 \
+            'https://raw.githubusercontent.com/aosp-mirror-neo/platform_external_avb/android-17.0.0_r1/avbtool.py' -o avbtool
+          echo '1aa6f2b462aa67aa3fdf488bee83ab517de8ad9d8228c7b45c35267ab2cf6781  avbtool' | sha256sum --check
+          chmod 700 avbtool
+          echo "$PWD" >> "$GITHUB_PATH"
+      - name: Inspect verified peridot base
+        run: |
+          w="$RUNNER_TEMP/port-audit"
+          test "$(df -Pk "$w" | awk 'NR==2 {print $4}')" -ge 24000000
+          python3 -m tools.resumable_download 'https://downloads.sourceforge.net/project/yukiverse/neoteric/peridot/Neoteric-OS_peridot-5.0-20261206_082438.zip' "$w/neoteric.zip" --size 3966479781 --sha256 4ea52571b9ee7bfa5374b86e40ce839bff4627e6bd43f6f829093aa4f8580236
+      - name: Compare OTA, AVB, fstab and kernel without modifying the reference
+        run: python3 -m tools.neoteric_audit "$RUNNER_TEMP/port-audit/neoteric.zip"
+      - name: Remove all private files
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/port-audit"
