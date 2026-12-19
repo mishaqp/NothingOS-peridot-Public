@@ -4,6 +4,8 @@ on:
   push:
     branches: [research/peridot-policy]
     paths:
+      - 'port/system/etc/vintf/compatibility_matrix.peridot.xml'
+      - 'tools/vintf_preflight.py'
       - '.github/workflows/vintf-preflight.yml'
 permissions:
   contents: read

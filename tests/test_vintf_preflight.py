@@ -40,3 +40,28 @@ class VintfTests(unittest.TestCase):
                     archive.writestr("apex_manifest.pb", bytes([10, len(name)]) + name)
                 with self.assertRaises(ValueError):
                     validate_apex(path)
+
+    def test_extension_is_additive_and_bound_to_observed_instances(self):
+        from tools.vintf_preflight import MATRIX, aidl_instances, parse_xml, stage_extension
+        entries = set(aidl_instances(parse_xml(MATRIX.read_bytes())))
+        self.assertEqual(len(entries), 11)
+        self.assertIn(("vendor.xiaomi.hardware.aon.IAlwaysOn/miaonservicehal", "1"), entries)
+        self.assertIn(("vendor.qti.hardware.qconfig.IQConfig/default", "5"), entries)
+        names = {name for name, _ in entries}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/"vendor").mkdir()
+            (root/"system/etc/vintf").mkdir(parents=True)
+            original = root/"system/etc/vintf/compatibility_matrix.device.xml"
+            original.write_bytes(b"unchanged")
+            dest = root/"new"
+            with self.assertRaisesRegex(ValueError, "unexpected set"):
+                stage_extension(root, root, dest, set())
+            with self.assertRaisesRegex(ValueError, "does not supply"):
+                stage_extension(root, root, dest, names)
+            xml = MATRIX.read_text().replace("compatibility-matrix", "manifest").replace('type="framework"', 'type="device"')
+            (root/"vendor/manifest.xml").write_text(xml)
+            stage_extension(root, root, dest, names)
+            self.assertEqual((dest/"etc/vintf"/original.name).read_bytes(), b"unchanged")
+            self.assertFalse((original.parent/MATRIX.name).exists())
+            self.assertEqual((dest/"etc/vintf"/MATRIX.name).read_bytes(), MATRIX.read_bytes())

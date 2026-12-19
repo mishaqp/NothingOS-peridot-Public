@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import resource
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -13,6 +14,7 @@ import zlib
 
 from tools.compare_ota import values
 from tools.policy_preflight import FRAMEWORK, HARDWARE
+from tools.interface_research import parse_xml
 
 MAX_KERNEL = 256 * 1024**2
 MAX_CONFIG = 4 * 1024**2
@@ -129,7 +131,7 @@ def check(tools, dirs, kernel, work):
             run = subprocess.run(cmd + ["--property", "ro.boot.product.hardware.sku="+odm,
                                         "--property", "ro.boot.product.vendor.sku="+vendor],
                                  capture_output=True, text=True, errors="replace", timeout=120)
-            errors = run.stderr.split("ERROR:")[-1] if run.returncode else ""
+            errors = run.stderr.split("ERROR:")[-1].split("Suggested fix:")[0] if run.returncode else ""
             interfaces = re.findall(r"\b(?:[a-zA-Z_][\w]*\.)+[\w]+(?:@[0-9.]+::[\w]+)?/[\w.-]+", errors)
             categories = [phrase for phrase in ("incompatible", "not specified", "not declared",
                           "missing", "deprecated", "kernel", "cannot parse", "not found", "conflict",
@@ -138,6 +140,40 @@ def check(tools, dirs, kernel, work):
                                 issues=categories, interfaces=sorted(set(interfaces))[:40]))
     return {"first_api_level": api[0] if len(api)==1 else None, "apex_modules": count,
             "kernel_checked": bool(kernel), "variants": results, "flash_allowed": False}
+
+
+MATRIX = Path(__file__).resolve().parents[1]/"port/system/etc/vintf/compatibility_matrix.peridot.xml"
+
+
+def aidl_instances(doc):
+    for hal in doc["hals"]:
+        if hal["format"] != "aidl":
+            continue
+        for version in hal["versions"] or ["1"]:
+            for instance in hal["fqnames"]:
+                yield (hal["name"]+"."+instance, version)
+            for interface in hal["interfaces"]:
+                for instance in interface["instances"]:
+                    yield (hal["name"]+"."+interface["name"]+"/"+instance, version)
+
+
+def stage_extension(base, donor, destination, observed):
+    """Add the peridot instance matrix only to a private copy of the framework."""
+    patch = parse_xml(MATRIX.read_bytes())
+    requested = set(aidl_instances(patch))
+    if {name for name, _ in requested} != observed:
+        raise ValueError("unexpected set of missing HAL instances")
+    supplied = set()
+    for part in HARDWARE:
+        for path in (base/part).rglob("*.xml"):
+            doc = parse_xml(path.read_bytes())
+            if doc and doc["kind"] == "manifest" and doc["type"] == "device":
+                supplied.update(aidl_instances(doc))
+    if not requested <= supplied:
+        raise ValueError("peridot manifest does not supply the requested AIDL instances")
+    shutil.copytree(donor/"system", destination)
+    with (destination/"etc/vintf"/MATRIX.name).open("xb") as out:
+        out.write(MATRIX.read_bytes())
 
 
 def main():
@@ -167,6 +203,16 @@ def main():
             failed = True
     if failed:
         raise SystemExit("VINTF control or coverage incomplete")
+    if any(v["status"] == "incompatible" for v in result["variants"]):
+        missing = {i for v in result["variants"] if "not specified" in v["issues"] for i in v["interfaces"]}
+        with tempfile.TemporaryDirectory(dir=args.work) as temp:
+            dirs["system"] = Path(temp)/"system"
+            stage_extension(base, args.work/"donor", dirs["system"], missing)
+            adapted = check(args.tools, dirs, kernel, args.work)
+            print("::notice title=VINTF adapted::" + json.dumps(adapted).replace("%", "%25"))
+            if adapted["apex_modules"] != result["apex_modules"] or any(
+                    v["status"] != "compatible" for v in adapted["variants"]):
+                raise SystemExit("peridot matrix did not resolve VINTF incompatibility")
 
 
 if __name__ == "__main__":
