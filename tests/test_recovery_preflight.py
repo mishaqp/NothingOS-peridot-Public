@@ -56,3 +56,31 @@ class RecoveryTests(unittest.TestCase):
                 fixture(path,**kw)
                 with self.assertRaisesRegex(ValueError,err):
                     inspect_ota(path,digest(path))
+
+    def test_preserve_peridot_manifest(self):
+        from copy import deepcopy
+        from tools.recovery_preflight import check_preservation
+
+        names = ("boot", "vendor_boot", "vendor", "odm", "vendor_dlkm", "modem",
+                 "system", "system_ext", "product", "vbmeta")
+        parts = {p: {"size": 128, "sha256": "a"*64} for p in names}
+        base = {"layout": {"partitions": parts}, "device": "peridot", "sdk": "37", "security_patch": "2026-11-01"}
+        candidate = deepcopy(base)
+        new = candidate["layout"]["partitions"]
+        new["system"]["sha256"] = "b"*64
+        result = check_preservation(base, candidate)
+        self.assertIn("boot", result["matching_manifest_partitions"])
+        self.assertEqual(result["requires_avb_review"], ["vbmeta"])
+        self.assertFalse(result["flash_allowed"])
+        for part in ("boot", "vendor_boot", "vendor", "odm", "vendor_dlkm", "modem"):
+            new[part]["sha256"] = "b"*64
+            with self.assertRaisesRegex(ValueError, "changed protected"):
+                check_preservation(base, candidate)
+            new[part]["sha256"] = "a"*64
+        with self.assertRaisesRegex(ValueError, "older security patch"):
+            check_preservation(base, dict(candidate, security_patch="2026-09-01"))
+        with self.assertRaisesRegex(ValueError, "missing or malformed"):
+            check_preservation(base, dict(candidate, security_patch=None))
+        del new["vendor"]
+        with self.assertRaisesRegex(ValueError, "partition set"):
+            check_preservation(base, candidate)

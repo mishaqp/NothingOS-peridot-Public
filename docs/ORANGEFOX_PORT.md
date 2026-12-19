@@ -18,3 +18,19 @@ References:
 - https://source.android.com/docs/core/ota/ab/ab_implement
 - https://android.googlesource.com/platform/build/+/5e08b04d6f/tools/releasetools/ota_utils.py
 - https://android.googlesource.com/platform/system/update_engine/+/refs/heads/main/payload_generator/payload_properties.cc
+
+## Local manifest comparison
+
+For an independently generated, private full OTA, run the existing check with
+the pinned stage 3 report and the expected digest of the candidate.
+
+```sh
+python3 -m tools.recovery_preflight base.zip super-compatibility.json --out output \
+  --candidate local.zip --candidate-sha256 "$EXPECTED_SHA256"
+```
+
+This checks SDK 37, exact device name, declared patch date, partition set,
+sizes and SHA-256 values in the manifest. Only the three framework candidates
+can change without separate AVB review of vbmeta and vbmeta_system.
+A matching manifest cannot prove the reconstructed bytes, signatures or
+rollback indexes. Never change declared dates to conceal an older framework.

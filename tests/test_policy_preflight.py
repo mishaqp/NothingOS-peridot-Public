@@ -58,3 +58,29 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual(context["locations"], [[0, 1, "type"], [0, 2, "other"]])
             self.assertNotIn("secret", str(context))
             self.assertNotIn("private", str(context))
+
+    def test_only_known_platform_capabilities_are_reported(self):
+        from tools.policy_preflight import diagnostic_context
+        context = diagnostic_context(
+            "invalid policycap (memfd_class)\ninvalid policycap (private_identifier)", [])
+        self.assertEqual(context["unsupported_caps"], ["memfd_class"])
+        self.assertNotIn("private_identifier", str(context))
+
+    def test_reject_empty_compiler_output(self):
+        import json
+        from subprocess import CompletedProcess
+        from unittest.mock import patch
+        from tools.policy_preflight import compile_policy
+
+        def fake_run(args, **kwargs):
+            self.assertNotIn("-N", args)
+            Path(args[args.index("-o") + 1]).touch()
+            return CompletedProcess(args, 0, stdout=b"")
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            output = root/"report.json"
+            with patch("tools.policy_preflight.select_inputs", return_value=([], "202604", 202604, [])), \
+                 patch("tools.policy_preflight.subprocess.run", side_effect=fake_run):
+                compile_policy(root, root, root, output)
+            self.assertEqual(json.loads(output.read_text())["status"], "compile_failed")

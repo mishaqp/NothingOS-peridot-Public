@@ -74,11 +74,17 @@ def payload_manifest(stream):
         raise ValueError("truncated manifest")
     partitions = {}
     for part in values(data, 13, 2):
+        if len(values(part, 1, 2)) != 1 or len(values(part, 7, 2)) > 1:
+            raise ValueError("ambiguous partition identity or new partition info")
         label = name(one(part, 1, 2, b""))
         if label in partitions:
             raise ValueError("duplicate partition")
         info = one(part, 7, 2, b"")
-        partitions[label] = {"size": one(info, 1, 0), "has_old_info": bool(values(part, 6, 2))}
+        hashes = values(info, 2, 2)
+        if len(hashes) > 1 or (hashes and len(hashes[0]) != 32):
+            raise ValueError("invalid new partition SHA-256")
+        partitions[label] = {"size": one(info, 1, 0), "has_old_info": bool(values(part, 6, 2)),
+                             "sha256": hashes[0].hex() if hashes else None}
     if not partitions:
         raise ValueError("no partitions in manifest")
     groups = []

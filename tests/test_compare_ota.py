@@ -67,3 +67,14 @@ class CompareTest(unittest.TestCase):
             r = inspect(a)
             self.assertIsNone(r["payload"])
             self.assertEqual(r["image_entries"][0]["archive_member_bytes"], 4)
+
+    def test_new_partition_hash_is_unambiguous(self):
+        def parse(hashes):
+            info = integer(1, 4096) + b"".join(msg(2, h) for h in hashes)
+            manifest = msg(13, msg(1, b"boot") + msg(7, info))
+            header = struct.pack(">4sQQI", b"CrAU", 2, len(manifest), 0)
+            return payload_manifest(io.BytesIO(header + manifest))["partitions"]["boot"]
+        self.assertEqual(parse([bytes(32)])["sha256"], "00"*32)
+        for hashes in ([b"short"], [bytes(32), bytes(32)]):
+            with self.assertRaises(ValueError):
+                parse(hashes)

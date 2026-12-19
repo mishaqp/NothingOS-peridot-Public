@@ -1,6 +1,7 @@
 """Verify a pinned A/B OTA container and derive a NON-FLASHABLE peridot partition plan."""
 import argparse
 import base64
+from datetime import date
 import hashlib
 import json
 import re
@@ -68,7 +69,7 @@ def check_stream_table(raw,archive,table,metadata_span):
 
 def inspect_ota(path,expected_sha):
     if digest(path)!=expected_sha:
-        raise ValueError("base archive SHA mismatch")
+        raise ValueError("OTA archive SHA mismatch")
     with zipfile.ZipFile(path) as archive, open(path,"rb") as raw:
         names=archive.namelist()
         if len(names)!=len(set(names)):
@@ -164,16 +165,56 @@ def plan(base,donor):
                                      "Verify dynamic snapshot capacity, recovery acceptance and device boot"],
             "flash_allowed":False,"no_generated_payload":True}
 
+def check_preservation(base, candidate):
+    """Reject hardware substitutions in a local full OTA manifest before device testing."""
+    original = base["layout"]["partitions"]
+    proposed = candidate["layout"]["partitions"]
+    if candidate["device"] != "peridot" or candidate["sdk"] != "37":
+        raise ValueError("candidate must target peridot SDK 37")
+    for ota in (base, candidate):
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", ota.get("security_patch") or ""):
+            raise ValueError("missing or malformed security patch level")
+    if date.fromisoformat(candidate["security_patch"]) < date.fromisoformat(base["security_patch"]):
+        raise ValueError("candidate declares older security patch level")
+    if set(original) != set(proposed):
+        raise ValueError("candidate partition set differs from pinned OTA")
+    if not {"boot", "vendor", "odm", *CANDIDATES} <= original.keys():
+        raise ValueError("missing essential peridot partitions")
+    preserved = []
+    review = []
+    for part in sorted(original):
+        expected, actual = original[part], proposed[part]
+        if not actual.get("sha256") or not expected.get("sha256"):
+            raise ValueError("missing partition digest for " + part)
+        if part in CANDIDATES:
+            continue
+        if part in ("vbmeta", "vbmeta_system"):
+            # Signed descriptors can change with framework images. Never infer trust here.
+            review.append(part)
+            continue
+        if expected["size"] != actual["size"] or expected["sha256"] != actual["sha256"]:
+            raise ValueError("changed protected peridot partition: " + part)
+        preserved.append(part)
+    return {"matching_manifest_partitions": preserved, "requires_avb_review": review,
+            "partition_bytes_verified": False, "flash_allowed": False}
+
+
 def main():
     a=argparse.ArgumentParser(description=__doc__)
     a.add_argument("base",type=Path)
     a.add_argument("donor_report",type=Path)
     a.add_argument("--out",required=True,type=Path)
+    a.add_argument("--candidate", type=Path, help="Local full OTA to check against peridot")
+    a.add_argument("--candidate-sha256", help="Expected digest for the local OTA")
     o=a.parse_args()
+    if (o.candidate is None) != (o.candidate_sha256 is None):
+        a.error("--candidate and --candidate-sha256 must be supplied together")
     if digest(o.donor_report)!=DONOR_REPORT_SHA:
         raise ValueError("donor report SHA mismatch")
     b=inspect_ota(o.base,BASE_SHA)
     p=plan(b,json.loads(o.donor_report.read_text()))
+    if o.candidate:
+        p["preservation"] = check_preservation(b, inspect_ota(o.candidate, o.candidate_sha256))
     o.out.mkdir(parents=True,exist_ok=True)
     (o.out/"base-recovery-ota.json").write_text(json.dumps(b,indent=2)+"\n")
     (o.out/"recovery-partition-plan.json").write_text(json.dumps(p,indent=2)+"\n")
