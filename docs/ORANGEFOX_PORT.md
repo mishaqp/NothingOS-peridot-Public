@@ -89,4 +89,10 @@ target-files его потребуется сверить с заново соб
 python3 -m tools.postinstall "$BASE_ZIP" "$DONOR_ZIP" --output /private/work/postinstall_config.txt
 ```
 
+[Прогон 50551293289](https://github.com/mishaqp/NothingOS-peridot-Public/actions/runs/50551293289)
+подтвердил параметры system EROFS и vendor ext4 и наличие обеих программ.
+[Проверка 50551178297](https://github.com/mishaqp/NothingOS-peridot-Public/actions/runs/50551178297)
+отдельно показала, что контроль с действительными подписями получает
+блокирующее замечание `nonzero_flags_vbmeta` при применении требований порта.
+
 См. [разметку и FBE](PERIDOT_STORAGE.md) и [проверки конкретного recovery](KYNE_AUDIT.md).

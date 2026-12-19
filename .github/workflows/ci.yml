@@ -10,5 +10,30 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - run: python3 -m unittest discover -s tests -v
       - run: python3 tools/inventory.py --help
+  android-host-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare pinned host tools for synthetic tests only
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flex m4 build-essential openssl
+          w="$RUNNER_TEMP/peridot-test-tools"
+          bash tools/build_android_secilc.sh "$w"
+          cd "$w"
+          curl --retry 3 -fsSL --proto '=https' --proto-redir '=https' --max-filesize 500000 \
+            'https://raw.githubusercontent.com/aosp-mirror-neo/platform_external_avb/android-17.0.0_r1/avbtool.py' -o avbtool
+          echo '1aa6f2b462aa67aa3fdf488bee83ab517de8ad9d8228c7b45c35267ab2cf6781  avbtool' | sha256sum --check
+          chmod 700 avbtool
+          echo "$PWD" >> "$GITHUB_PATH"
+      - name: Confirm stricter compilation and block hardware policy substitutions
+        run: python3 -m unittest discover -s tests -p policy_compiler_integration.py -v
+      - name: Check synthetic signed OTA and AVB chain
+        run: python3 -m unittest discover -s tests -p test_trust_audit.py -v

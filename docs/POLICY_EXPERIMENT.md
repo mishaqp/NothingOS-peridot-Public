@@ -4,7 +4,7 @@
 
 Stage 5 run 50533922404 produced artifact 17328840833. The previous name/format triage is not compatibility validation. Of the 202 unmatched declarations, 187 also appear unmatched in the original crDroid framework comparison. The other 15 declarations are donor-specific in the scanned metadata (camera, face, fingerprint, charge, crypto, sensors, stability, thermal, Wi-Fi and NFC). They require actual client/dependency investigation, not deletion of declarations.
 
-The workflow extracts verified control policy inputs from the pinned peridot OTA, then attempts to compile with host secilc and neverallow checking enabled. Only if the control compiles does it download the pinned donor again and try mixed framework/peridot policy. Adaptation edits a temporary copy of the donor framework. The peridot hardware inputs stay unchanged. Full CIL and compiled policies remain temporary and are not uploaded. Reports contain hashes and derived diagnostics. No raw compiler diagnostic text is published.
+The workflow extracts verified control policy inputs from the pinned peridot OTA, then attempts to compile with host secilc and neverallow checking enabled. Only if the control compiles does it download the pinned donor again and try mixed framework/peridot policy. Adaptation edits temporary copies of the donor framework and separately tests stricter copies of the peridot policy. Original peridot hardware inputs stay unchanged. Full CIL and compiled policies remain temporary and are not uploaded. Reports contain hashes and derived diagnostics. No raw compiler diagnostic text is published.
 
 Selection follows the standard Android 17 init split-policy path, including the vendor mapping and genfs label version. OEM-specific unselected fragments are listed for review. The host compiler is not necessarily the Android compiler and may be unable to parse new Android syntax; a failed control result is indeterminate, not a donor incompatibility. Even a successful hybrid compile does not prove runtime labels, VINTF, APEX/SKU, AVB or boot compatibility. Neverallow checks stay enabled; no permissive or security bypass is added. No flashable artifact.
 
@@ -78,15 +78,29 @@ the number of actual failed checks.
 
 [Run 50548597187](https://github.com/mishaqp/NothingOS-peridot-Public/actions/runs/50548597187)
 reported 14 failed assertions after preserving the two peridot labels.
-The compiler printed 72 matching access rules across five object and class
-pairs. A rule can match multiple assertions.
+The compiler printed 72 matching access rules. The first summary counted
+target names and classes independently. A rule can match multiple assertions.
+[Run 50550221588](https://github.com/mishaqp/NothingOS-peridot-Public/actions/runs/50550221588)
+rejected the initial pairing at platform line 26529. The checker now records
+each joint target and class instead of assuming one class per target.
+
+The control itself compiled, but the policy database contained **9 permissive
+domains**. libsepol accepted 2,367 unique labels from 15 context files. The
+workflow measures the original control separately from a stricter private
+trial. It removes only complete `typepermissive` statements in the trial.
+Any required edit to hardware policy prevents staging an overlay for unchanged
+vendor/odm. The gate continues to report failures on the original baseline.
+
+[Run 50551612758](https://github.com/mishaqp/NothingOS-peridot-Public/actions/runs/50551612758)
+measured the following pairs on the actual inputs.
 
 | Target | Class | Matches |
 | --- | --- | ---: |
 | `su_202604` | `tcp_socket` | 60 |
-| `coredump_file_202604` | `file` | 6 |
+| `coredump_file_202604` | `file` | 5 |
+| `coredump_file_202604` | `dir` | 1 |
 | `ashmem_libcutils_device_202604` | `chr_file` | 4 |
-| `debugfs_tracing_debug_202604` | `dir` | 1 |
+| `debugfs_tracing_debug_202604` | `file` | 1 |
 | `vendor_hal_camerapostproc_xiaomi_hwservice` | `hwservice_manager` | 1 |
 
 The [restriction generator](../tools/policy_conflicts.py) requires this
@@ -98,6 +112,30 @@ The original assertions remain in place and the compiler checks them again.
 The synthetic compiler tests check that access for another source, target or
 permission survives. Runtime effects on HALs, shared memory, diagnostics
 and camera clients still require investigation on peridot.
+
+### Outcome on the pinned images
+
+| Trial | secilc | Permissive domains | Valid unique contexts |
+| --- | --- | ---: | ---: |
+| Original crDroid | compiled | 9 | 2,367 / 2,367 |
+| Stricter control copy | compiled | 0 | 2,367 / 2,367 |
+| Original hybrid | failed, unresolved camera label | unknown | unchecked |
+| Adapted hybrid including stricter vendor policy | compiled | 0 | 2,398 / 2,398 |
+
+The stricter control removes one permissive declaration from system, two
+from system_ext and six from vendor. Only the six in vendor remain in the
+hybrid inputs. With the registration guard, two reconciled genfs labels
+and 14 grouped CIL restrictions, the stricter hybrid compiled with all
+supplied assertions enabled. No binary from the original vendor partition
+was replaced. **The workflow failed its final check as intended.** The
+original control has permissive domains and an unchanged vendor CIL cannot
+reproduce the stricter result. No overlay was staged. The local reproduction
+below ends with that same nonzero gate status on the pinned archives.
+
+A source build of peridot with enforcing device policy is required.
+Recheck its policy, labels, HAL behavior, vendor signatures and protected
+partition digests independently. Compiling a scratch policy does not prove
+that init will load it from a real boot chain.
 
 ## Local, private framework changes
 
@@ -125,11 +163,26 @@ python3 -m tools.policy_gate "$w/results"
 Use a new work and results directory for every run. The gate checks that
 the adaptation report names the current control and hybrid compilation IDs.
 The adaptation expects the unmodified hybrid failure on these pins.
-After a successful final compile the private output at `$w/overlay`
-contains only changed framework CIL files
+Staging requires successful final compilation, validated labels, zero permissive
+domains and no hardware policy edits. The private output at `$w/overlay`, when
+available, contains only changed framework CIL files
 and the additional VINTF matrix in logical partition paths. Keep all of
 `$w` private. The runner deletes its private copies and publishes only
 diagnostics and hashes. The local commands preserve both original ZIPs.
 Do not flash the directory. A future target-files build must reproduce
 file labels and permissions, regenerate policy digests and precompiled
 policy, check boot-time selection and sign all affected artifacts.
+
+
+## Synthetic end-to-end checks
+
+After building the pinned tools, run the integration fixture from the checkout.
+
+```sh
+python3 -m unittest discover -s tests -p policy_compiler_integration.py -v
+```
+
+The same assertions are exercised on a framework-only case and a case that
+requires editing a hardware declaration. The second case must leave no overlay.
+The checker reads the binary policy with libsepol. It never loads it into the
+kernel. Label validation does not exercise domain transitions at boot.
