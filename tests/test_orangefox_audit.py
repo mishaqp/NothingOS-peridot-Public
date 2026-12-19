@@ -64,6 +64,19 @@ class RecoveryInspectionTests(unittest.TestCase):
         self.assertEqual(fox.script_risks(b"dd if=/fixture/recovery of=/tmp/sample\n"
                                           b"# rm /metadata/ota/example\nrm /tmp/test\n"), [])
 
+    def test_synthetic_password_messages_are_hints_only(self):
+        old = b"\x7fELF\0spblob v2 / v3\0"
+        new = b"\x7fELF\0spblob v2 / v3 / v4\n"
+        single = b"\x7fELF\0spblob v4\0"
+        generic = b"\x7fELFSyntheticPassword 4\0spblob v40\nunrelated"
+        files = {"one": old, "two": new, "three": single, "four": generic, "unrelated": b"spblob v4\0"}
+        result = fox.synthetic_password_hints(files)
+        self.assertEqual(result["elf_references"], 4)
+        self.assertEqual(result["v4_message_elf_sha256"], sorted([fox.sha(new), fox.sha(single)]))
+        self.assertEqual(result["v2_v3_message_elf_sha256"], [fox.sha(old)])
+        self.assertEqual(result["v4_support"], "unverified")
+        self.assertNotIn("unrelated", json.dumps(result))
+
     def test_test_key_and_unsafe_hooks_block_even_matching_ota(self):
         report = {"image": {"avb": {"algorithm": 0, "flags": 0}}, "elf_sha256": {},
                   "script_hints": [{"risks": ["writes_recovery"]}],
@@ -97,6 +110,12 @@ class RecoveryInspectionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "pin"):
                 fox.audit(path)
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            with patch.dict(fox.PINS, {"10": (path.stat().st_size, digest)}):
+                result = fox.audit(path, expected_version="10")
+                self.assertEqual(result["archive"]["version"], "R12.0_10-peridot")
+                self.assertEqual(result["synthetic_password"]["v4_message_elf_sha256"], [])
+                with self.assertRaisesRegex(ValueError, "pin"):
+                    fox.audit(path, expected_version="9")
             with patch.dict(fox.PINS, {"9": (path.stat().st_size, digest)}):
                 result = fox.audit(path)
                 self.assertEqual(result["image"]["boot"]["version"], 4)

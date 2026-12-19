@@ -13,12 +13,13 @@ from tools.orangefox_audit import ARCHIVE_LIMIT, PINS
 
 API = "https://api.orangefox.download/v3"
 PROJECT = "recovery-for-xiaomi-devices"
+RELEASE_IDS = {"7": "6ab06b4434d647462e0f116d", "10": "6b208883cb737b8c7c628809"}
 
 
 def request(source, url, dest, limit):
     # Never publish response text, redirect targets or URL parameters.
     result = subprocess.run(
-        ["curl", "--disable", "--silent", "--fail", "--location", "--max-redirs", "5",
+        ["curl", "--disable", "--globoff", "--silent", "--fail", "--location", "--max-redirs", "5",
          "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "10",
          "--max-time", "75", "--max-filesize", str(limit), "--output", str(dest),
          "--write-out", "%{http_code}", "--", url], capture_output=True)
@@ -43,21 +44,29 @@ def catalog(name, url, work):
 
 def release_urls(row, version):
     """Use release metadata for discovery only. Digest verification stays mandatory."""
-    data = json.dumps(row)
-    if not (PINS[version][1] in data.lower() or re.search(rf"R12\.0_{version}(?!\d)", data)
-            or version == "7" and row.get("_id") == "6ab06b4434d647462e0f116d"):
+    if version in RELEASE_IDS:
+        if row.get("_id") != RELEASE_IDS[version]:
+            return []
+    elif not any(re.search(rf"R12\.0_{version}(?!\d)", str(row.get(k))) for k in ("name", "filename", "version")):
         return []
+    data = json.dumps([row.get("mirrors"), row.get("url")])
     urls = []
     for url in re.findall(r'https://[a-z0-9.-]+/[^"\\\s]+', data):
         host = urlsplit(url).hostname
         if (host and (host == "orangefox.download" or host.endswith(".orangefox.download"))
                 and url not in urls and len(url) <= 2048):
             urls.append(url)
-    info = {"matching_release": True, "official_urls": len(urls),
-            "matching_hash": PINS[version][1] in data.lower(),
-            "fields": sorted(k for k in row if re.fullmatch("[a-z_0-9]{1,32}", k))[:40]}
+    info = {"matching_release": True, "official_urls": len(urls)}
     if re.fullmatch("[0-9a-f]{24}", str(row.get("_id"))):
         info["id"] = row["_id"]
+    if re.fullmatch(rf"OrangeFox-R12\.0_{version}(?:_crypto)?-peridot\.zip", str(row.get("filename"))):
+        info["filename"] = row["filename"]
+    for key in ("date", "size"):
+        if re.fullmatch("[0-9]{1,13}", str(row.get(key))):
+            info[key] = int(row[key])
+    if "changelog" in row:
+        note = json.dumps(row["changelog"]).lower()
+        info["mentions_synthetic_password_v4"] = bool(re.search(r"(?:synthetic password|spblob) v4\b", note))
     print("::notice title=OrangeFox release metadata::" + json.dumps(info), flush=True)
     return urls
 
@@ -82,8 +91,6 @@ def sources(version, work):
         for i, url in enumerate(urls[:4]):
             yield "orangefox" if not i else f"orangefox_{i}", url
     if version == "10":
-        yield "sourceforge", "https://downloads.sourceforge.net" + relative
-        yield "sourceforge_alt", "https://downloads.sourceforge.net" + relative.replace("_crypto-", "-")
         return
     for mirror in ("master", "netix", "pilotfiber"):
         yield mirror, f"https://{mirror}.dl.sourceforge.net" + relative
@@ -98,10 +105,10 @@ def fetch(output, version):
         work = Path(temp)
         for source, url in sources(version, work):
             data = work/source
-            if not request(source, url, data, size or ARCHIVE_LIMIT):
+            if not request(source, url, data, min(size, ARCHIVE_LIMIT)):
                 continue
             actual = data.stat().st_size
-            if not 0 < actual <= ARCHIVE_LIMIT or size not in (None, actual):
+            if not 0 < actual <= ARCHIVE_LIMIT or size != actual:
                 continue
             with data.open("rb") as src:
                 if hashlib.file_digest(src, "sha256").hexdigest() != digest:

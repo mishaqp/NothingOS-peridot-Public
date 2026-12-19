@@ -37,9 +37,37 @@ class FetchTests(unittest.TestCase):
         urls = ["http://dl.orangefox.download/file", "https://orangefox.download.evil.example/file",
                 "https://orangefox.download@evil.example/file", "https://dl.orangefox.download/file"]
         releases = [{"name": filename, "url": url} for url in urls]
-        with patch.object(fetcher, "catalog", side_effect=[device, releases]):
+        with patch.object(fetcher, "catalog", side_effect=[device, releases]), contextlib.redirect_stdout(io.StringIO()):
             sources = list(fetcher.sources("9", None))
         self.assertEqual([url for origin, url in sources if origin == "orangefox"], [urls[-1]])
+
+    def test_release_ten_uses_only_pinned_api_entry_and_sanitized_metadata(self):
+        device = [{"_id": "0"*24, "codename": "peridot"}]
+        mirror = "https://dl.orangefox.download/file?sensitive"
+        row = {"_id": fetcher.RELEASE_IDS["10"], "filename": "OrangeFox-R12.0_10-peridot.zip",
+               "size": 58236931, "mirrors": {"one": mirror}, "url": "https://orangefox.download/info",
+               "changelog": "Synthetic password v4 https://orangefox.download/untrusted"}
+        wrong = dict(row, _id="f"*24, url="https://orangefox.download/wrong")
+        with patch.object(fetcher, "catalog", side_effect=[device, [wrong, row]]), \
+                contextlib.redirect_stdout(io.StringIO()) as log:
+            sources = list(fetcher.sources("10", None))
+        self.assertEqual([url for origin, url in sources], [mirror, row["url"]])
+        self.assertNotIn("sensitive", log.getvalue())
+        self.assertNotIn("https:", log.getvalue())
+        self.assertIn('"mentions_synthetic_password_v4": true', log.getvalue())
+
+    def test_exact_size_is_required_even_when_digest_matches(self):
+        def fake(source, url, path, limit):
+            self.assertEqual(limit, 4)
+            path.write_bytes(b"foo")
+            return True
+
+        with tempfile.TemporaryDirectory() as work, patch.object(fetcher, "request", side_effect=fake), \
+                patch.dict(fetcher.PINS, {"10": (4, sha(b"foo"))}), \
+                patch.object(fetcher, "sources", return_value=[("orangefox", "https://orangefox.download/file")]):
+            with self.assertRaises(SystemExit):
+                fetcher.fetch(Path(work)/"recovery.zip", "10")
+            self.assertEqual(list(Path(work).iterdir()), [])
 
     def test_curl_is_https_only_and_does_not_log_urls(self):
         with patch("subprocess.run") as run, contextlib.redirect_stdout(io.StringIO()) as log:

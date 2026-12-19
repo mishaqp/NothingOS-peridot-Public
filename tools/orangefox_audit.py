@@ -15,8 +15,7 @@ import zipfile
 PINS = {
     "7": (56565915, "f0f04589b68fe096b6ff1fb522bc1b3598d1cb15d3692615b5e9607de30e62b0"),
     "9": (58402138, "79836e10a864492f1762b68ef8ec8bd3b32112d587176d2f33f51c0d676be8ab"),
-    # Supplied R12.0_10 digest. Replace None with the exact observed byte count after verification.
-    "10": (None, "7d483a88a6f34d684bdb81036cf33aeeb18cbf919bf533737d17d6f1d254f63b"),
+    "10": (58236931, "7d483a88a6f34d684bdb81036cf33aeeb18cbf919bf533737d17d6f1d254f63b"),
 }
 ARCHIVE_LIMIT = 100_000_000
 # Public testkey.x509.pem, independently fingerprinted as described in docs/KYNE_AUDIT.md.
@@ -246,6 +245,26 @@ def review(report, ota_spki=None):
     return {"blocking_findings": sorted(findings), "ota_key_in_otacerts": match, "flash_allowed": False}
 
 
+def synthetic_password_hints(files):
+    """Count ELF references to known diagnostic messages, never inspect user data."""
+    references, v4_messages, older_messages = [], [], []
+    for data in files.values():
+        if not data.startswith(b"\x7fELF"):
+            continue
+        text = data.lower()
+        if not any(term in text for term in (b"spblob", b"synthetic password", b"syntheticpassword")):
+            continue
+        fingerprint = sha(data)
+        references.append(fingerprint)
+        # Literal message forms in public recovery trees are documented in KYNE_AUDIT.md.
+        if re.search(rb"\bspblob (?:v2 / v3 / )?v4(?=[\r\n\0])", text):
+            v4_messages.append(fingerprint)
+        if re.search(rb"\bspblob v2 / v3(?=[\r\n\0])", text):
+            older_messages.append(fingerprint)
+    return {"elf_references": len(references), "v4_message_elf_sha256": sorted(set(v4_messages)),
+            "v2_v3_message_elf_sha256": sorted(set(older_messages)), "v4_support": "unverified"}
+
+
 def summarize(image):
     header, raw = ramdisk(image)
     files = regular_files(raw)
@@ -277,19 +296,20 @@ def summarize(image):
                       "avb": avb_metadata(image), "regular_files": len(files)},
             "elf_sha256": programs, "elf_string_hints": strings, "mounts": mounts,
             "script_hints": scripts, "trust": trust_inventory(files),
+            "synthetic_password": synthetic_password_hints(files),
             "limits": {"executed": False, "signature_verified": False, "ota_acceptance_tested": False,
                        "decryption_tested": False, "snapshot_status_known": False, "flash_allowed": False}}
 
 
-def audit(path, ota_spki=None):
+def audit(path, ota_spki=None, expected_version=None):
     with path.open("rb") as source:
         size = path.stat().st_size
-        if not 0 < size <= ARCHIVE_LIMIT:
+        if not 0 < size <= ARCHIVE_LIMIT or size not in {length for length, _ in PINS.values()}:
             raise ValueError("OrangeFox archive does not match the reviewed pin")
         digest = hashlib.file_digest(source, "sha256").hexdigest()
         version = next((v for v, (length, expected) in PINS.items()
-                        if length in (None, size) and expected == digest), None)
-        if version is None:
+                        if length == size and expected == digest), None)
+        if version is None or expected_version is not None and version != expected_version:
             raise ValueError("OrangeFox archive does not match the reviewed pin")
         with zipfile.ZipFile(source) as archive:
             names = archive.namelist()
@@ -299,8 +319,8 @@ def audit(path, ota_spki=None):
             if info.flag_bits & 1 or not 0 < info.file_size <= 128*MIB:
                 raise ValueError("invalid recovery entry")
             report = summarize(archive.read(info))
-    variant = "crypto-" if version in ("7", "9") else ""
-    label = f"R12.0_{version}_crypto-peridot" if variant else f"R12.0_{version}-peridot"
+    variant = "_crypto" if version in ("7", "9") else ""
+    label = f"R12.0_{version}{variant}-peridot"
     return {"archive": {"version": label, "sha256": digest, "bytes": size,
                         "third_party_pin": True}, "review": review(report, ota_spki), **report}
 
@@ -309,9 +329,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--version", choices=sorted(PINS), help="Require a particular pinned release")
     parser.add_argument("--ota-spki-sha256", help="Compare the SHA-256 of a known OTA public key in DER SPKI format")
     args = parser.parse_args()
-    report = audit(args.archive, args.ota_spki_sha256)
+    report = audit(args.archive, args.ota_spki_sha256, args.version)
     if args.out:
         with args.out.open("x") as handle:
             json.dump(report, handle, indent=2)

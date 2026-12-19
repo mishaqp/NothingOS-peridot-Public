@@ -29,7 +29,7 @@ jobs:
       - name: Parse verified ramdisk, certificates and recovery hooks
         run: |
           w="$RUNNER_TEMP/fox-inspection"
-          python3 -m tools.orangefox_audit "$w/recovery.zip" --ota-spki-sha256 9d937edbed8c00409fa32186cd701aec99e3e3a08a924dfd34a42a4f528c0da2
+          python3 -m tools.orangefox_audit "$w/recovery.zip" --version "${{ matrix.version }}" --ota-spki-sha256 9d937edbed8c00409fa32186cd701aec99e3e3a08a924dfd34a42a4f528c0da2
       - name: Remove temporary recovery archive
         if: always()
         run: rm -rf "$RUNNER_TEMP/fox-inspection"
