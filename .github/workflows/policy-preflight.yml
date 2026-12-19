@@ -22,9 +22,11 @@ jobs:
       - name: Install host tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends e2fsprogs erofs-utils secilc
+          sudo apt-get install -y --no-install-recommends e2fsprogs erofs-utils secilc flex m4 build-essential
           mkdir -p "$RUNNER_TEMP/policy-work" output
           dpkg-query -W secilc libsepol2 > output/compiler-version.txt
+      - name: Build pinned Android 26Q2 compiler
+        run: bash tools/build_android_secilc.sh "$RUNNER_TEMP/policy-work/compiler" >> output/compiler-version.txt
       - name: Download verified control ROM
         run: |
           test "$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')" -ge 9000000
@@ -34,6 +36,12 @@ jobs:
         run: |
           w="$RUNNER_TEMP/policy-work"
           python3 -m tools.policy_preflight base --archive "$w/base.zip" --work "$w" --framework "$w/base"
+      - name: Compare distribution compiler on unchanged control inputs
+        run: |
+          w="$RUNNER_TEMP/policy-work"
+          python3 -m tools.policy_preflight compile --work "$w" --framework "$w/base" --target "$w/base" --output output/distribution.json
+          test -x "$w/compiler/secilc"
+          echo "$w/compiler" >> "$GITHUB_PATH"
       - name: Compile control policy with neverallow checks
         id: control
         run: |
@@ -75,6 +83,7 @@ jobs:
           name: policy-compile-metadata
           path: |
             output/compiler-version.txt
+            output/distribution.json
             output/control.json
             output/hybrid.json
             output/gate.json

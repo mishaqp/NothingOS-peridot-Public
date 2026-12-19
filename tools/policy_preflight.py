@@ -149,8 +149,8 @@ def diagnostic_context(diagnostic, paths):
               "failed to read", "failed to write", "unsupported", "policy version",
               "invalid permission", "invalid class", "invalid name", "invalid file",
               "invalid context", "invalid type", "invalid rule", "invalid number",
-              "invalid keyword", "invalid statement", "invalid character")
-    kinds = {"genfscon", "type", "typetransition", "typeattributeset", "allow",
+              "invalid policycap", "invalid keyword", "invalid statement", "invalid character")
+    kinds = {"policycap", "genfscon", "type", "typetransition", "typeattributeset", "allow",
              "neverallow", "class", "classorder", "permissionx", "allowx", "dontaudit",
              "netlink", "ioctl", "expandtypeattribute", "constrain", "mlsconstrain",
              "typeattribute", "filecon", "sid", "sidorder", "sidcontext", "booleanif"}
@@ -166,6 +166,8 @@ def diagnostic_context(diagnostic, paths):
             if len(locations) == 5:
                 break
     return {"phases": [p for p in phases if p in diagnostic],
+            "unsupported_caps": sorted(set(re.findall(
+                r"invalid policycap \((memfd_class|genfs_seclabel_wildcard|functionfs_seclabel|netif_wildcard)\)", diagnostic))),
             "locations": locations, "empty_inputs": [i for i,p in enumerate(paths) if not p.stat().st_size],
             "lines": len(diagnostic.splitlines())}
 
@@ -189,7 +191,7 @@ def compile_policy(framework,target,work,output):
                     "resolve":"failed to resolve","neverallow":"neverallow",
                     "syntax":"syntax error","duplicate":"duplicate",
                     "unknown":"unknown","invalid":"invalid"}.items()}
-                result={"status":"compiled" if p.returncode==0 and compiled.is_file() else "compile_failed",
+                result={"status":"compiled" if p.returncode==0 and compiled.is_file() and compiled.stat().st_size > 0 else "compile_failed",
                         "returncode":p.returncode,"diagnostic_categories":categories,
                         "context":diagnostic_context(diagnostic,paths)}
             except (OSError,subprocess.TimeoutExpired) as e:
