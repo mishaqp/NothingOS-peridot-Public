@@ -1,0 +1,39 @@
+name: Check peridot hardware imports against both frameworks
+on:
+  workflow_dispatch:
+  push:
+    branches: [research/peridot-policy]
+    paths: ['.github/workflows/abi-audit.yml', 'tools/abi_audit.py']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      LC_ALL: C
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tests -v
+      - name: Install host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends binutils erofs-utils e2fsprogs
+          mkdir -m 700 "$RUNNER_TEMP/port-audit"
+      - name: Inspect verified peridot base
+        run: |
+          w="$RUNNER_TEMP/port-audit"
+          test "$(df -Pk "$w" | awk 'NR==2 {print $4}')" -ge 18000000
+          python3 -m tools.resumable_download 'https://downloads.sourceforge.net/project/crdroid/peridot/13.x/crDroidAndroid-17.0-20261108-peridot-v13.1.zip' "$w/base.zip" --size 2795536103 --sha256 ca30b3021a3da688c6277eb07460a2a04d4dbf04aa4eb29661a49572c3e2e071
+          python3 -m tools.abi_audit base "$w/base.zip" "$w/data" --consume
+      - name: Compare verified Nothing framework
+        run: |
+          w="$RUNNER_TEMP/port-audit"
+          test "$(df -Pk "$w" | awk 'NR==2 {print $4}')" -ge 16000000
+          python3 -m tools.resumable_download 'https://pixeldrain.com/api/file/KeCM4bb6' "$w/donor.zip" --size 5496190664 --sha256 25a6f438022f19ea14f62e1c07c6c30ddea65ca410d102c5db19a08c8c5e75d8
+          python3 -m tools.abi_audit donor "$w/donor.zip" "$w/data" --consume
+      - name: Remove all private files
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/port-audit"
