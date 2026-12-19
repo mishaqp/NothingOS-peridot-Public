@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import shutil
 import tempfile
+from typing import NamedTuple
 import zipfile
 
 from tools.compare_ota import digest
@@ -18,11 +19,19 @@ from tools.candidate_trust import blockers
 from tools.vintf_inputs import api_properties, xml_files
 from tools.vintf_preflight import kernel_metadata
 
-# Separate SourceForge reference, file ID 69818990, build 20261206_120951.
-# The Yuki JSON describes the missing 082438 build. Never apply its pin or
-# exact timestamp to this release. No automatic fallback between the two.
-SIZE = 3965528226
-SHA256 = "2166c75da5b1d970b278cdfb2c1b043ce78ccc62f5291bb0871dc8c3d79ea444"
+class Release(NamedTuple):
+    size: int
+    sha256: str
+    timestamp: int
+
+
+DEFAULT_RELEASE = "120951"
+RELEASES = {
+    # SourceForge file ID 69818990, payload timestamp from verified run 50551447064.
+    "120951": Release(3965528226, "2166c75da5b1d970b278cdfb2c1b043ce78ccc62f5291bb0871dc8c3d79ea444", 1796558933),
+    # Inventor365/evolution-peridot@5887edb1d70364d94c3e92872b27b48d5696d03d/peridot.json.
+    "082438": Release(3966479781, "4ea52571b9ee7bfa5374b86e40ce839bff4627e6bd43f6f829093aa4f8580236", 1796545338),
+}
 SPL = "2026-11-05"
 # Start of release day and published time in the SourceForge RSS feed, UTC.
 RELEASE_START, PUBLISHED = 1796515200, 1796559246
@@ -38,16 +47,19 @@ def notice(title, data):
           json.dumps(data, separators=(",", ":")).replace("%", "%25"), flush=True)
 
 
-def inspect_reference(path):
-    if path.is_symlink() or not path.is_file() or path.stat().st_size != SIZE:
+def inspect_reference(path, release=DEFAULT_RELEASE):
+    pin = RELEASES[release]
+    if path.is_symlink() or not path.is_file() or path.stat().st_size != pin.size:
         raise ValueError("unexpected external OTA size")
     # inspect_ota checks the complete archive digest before touching any ZIP metadata.
-    ota = inspect_ota(path, SHA256)
+    ota = inspect_ota(path, pin.sha256)
     storage = ota["storage"]
     if (ota["device"] != "peridot" or ota["sdk"] != "37" or ota["ota_type"] != "AB"
             or ota["security_patch"] != SPL or storage["payload_spl"] != SPL
             or not storage["protobuf_checked"] or not storage["max_timestamp"]):
         raise ValueError("external OTA metadata mismatch")
+    if storage["max_timestamp"] != pin.timestamp:
+        raise ValueError("external OTA release timestamp mismatch")
     layout = ota["layout"]
     parts = layout["partitions"]
     if not REQUIRED <= parts.keys() or not all(
@@ -61,7 +73,7 @@ def inspect_reference(path):
     headroom = groups[0]["max_size"] - sum(parts[p]["size"] for p in DYNAMIC)
     if headroom < 0:
         raise ValueError("external OTA dynamic partition overflow")
-    return ota, {"sdk": ota["sdk"], "spl": SPL, "payload_timestamp": storage["max_timestamp"],
+    return ota, {"release": release, "sdk": ota["sdk"], "spl": SPL, "payload_timestamp": storage["max_timestamp"],
                  "timestamp_in_release_window": RELEASE_START <= storage["max_timestamp"] <= PUBLISHED,
                  "newer_spl_than_crdroid": date.fromisoformat(SPL) > date.fromisoformat(CRDROID_SPL),
                  "newer_spl_than_donor": date.fromisoformat(SPL) > date.fromisoformat(DONOR_SPL),
@@ -71,8 +83,8 @@ def inspect_reference(path):
                  "postinstall": storage["postinstall"]}
 
 
-def signatures(archive, payload, work):
-    report = inspect_signatures(archive, work, payload, "neoteric_120951_only")
+def signatures(archive, payload, work, release):
+    report = inspect_signatures(archive, work, payload, f"neoteric_{release}_only")
     info = report["avb"]
     result = {key: report[key] for key in ("ota_spki_sha256", "whole_file_verified",
                                           "payload_metadata_verified", "payload_verified", "errors")}
@@ -82,7 +94,7 @@ def signatures(archive, payload, work):
                   chain_keys_match=info.get("chain_keys_match", False),
                   differences_from_candidate_requirements=blockers(report))
     result["vbmeta"] = {part: {field: item[field] for field in
-                               ("flags", "algorithm", "rollback_index", "rollback_location", "chain")}
+                               ("flags", "algorithm", "rollback_index", "rollback_location", "chain", "digest_algorithms")}
                         for part, item in info.get("images", {}).items()}
     return result
 
@@ -154,17 +166,17 @@ def hardware(payload, work, ota):
     return result
 
 
-def audit(archive):
-    ota, summary = inspect_reference(archive)
+def audit(archive, release=DEFAULT_RELEASE):
+    ota, summary = inspect_reference(archive, release)
     notice("external OTA", summary)
     with tempfile.TemporaryDirectory(dir=archive.parent) as temp:
         work = Path(temp)
         payload = work/"payload.bin"
         with zipfile.ZipFile(archive) as ota_zip, ota_zip.open("payload.bin") as src, payload.open("xb") as dst:
-            if ota_zip.getinfo("payload.bin").file_size > SIZE:
+            if ota_zip.getinfo("payload.bin").file_size > RELEASES[release].size:
                 raise ValueError("oversized external payload")
             shutil.copyfileobj(src, dst, 1024**2)
-        trust = signatures(archive, payload, work)
+        trust = signatures(archive, payload, work, release)
         notice("signatures", trust)
         device = hardware(payload, work, ota)
         notice("peridot comparison", device)
@@ -179,18 +191,23 @@ def audit(archive):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
+    parser.add_argument("--release", choices=RELEASES, default=DEFAULT_RELEASE,
+                        help="Exact local release to check (default 120951). No network or fallback.")
+    args = parser.parse_args()
     try:
-        passed = audit(parser.parse_args().archive)
+        passed = audit(args.archive, args.release)
     except ERRORS as error:
         # Never put archive-supplied strings, raw policy or paths in Actions annotations.
         categories = {"unexpected external OTA size", "OTA archive SHA mismatch", "external OTA metadata mismatch",
-                      "missing external OTA partition information", "unexpected external OTA dynamic partitions",
+                      "external OTA release timestamp mismatch", "missing external OTA partition information",
+                      "unexpected external OTA dynamic partitions",
                       "external OTA dynamic partition overflow", "unsupported postinstall filesystem",
                       "unexpected postinstall program", "invalid peridot vendor_boot table header",
                       "missing or ambiguous kernel release or config", "payload timestamp differs from OTA metadata",
                       "OTA text and protobuf postconditions differ", "OTA text and protobuf streaming tables differ",
                       "ramdisk decompression failed", "unsupported ramdisk cpio header", "unexpected data at ramdisk trailer"}
-        notice("incomplete", {"error": str(error) if str(error) in categories else type(error).__name__,
+        notice("incomplete", {"release": args.release,
+                              "error": str(error) if str(error) in categories else type(error).__name__,
                               "flash_allowed": False})
         passed = False
     raise SystemExit(0 if passed else 1)

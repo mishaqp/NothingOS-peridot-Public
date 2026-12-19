@@ -15,7 +15,7 @@ def reference():
     layout = {"partitions": partitions,
               "groups": [{"name": "qti_dynamic_partitions", "max_size": 9122611200,
                           "partitions": sorted(ref.DYNAMIC)}]}
-    storage = {"payload_spl": ref.SPL, "protobuf_checked": True, "max_timestamp": ref.PUBLISHED - 500,
+    storage = {"payload_spl": ref.SPL, "protobuf_checked": True, "max_timestamp": 1796558933,
                "virtual_ab": {"snapshot_enabled": True}, "nonzero_cow_hints": 0, "cow_hint_bytes": 0,
                "postinstall": {}}
     return {"device": "peridot", "sdk": "37", "ota_type": "AB", "security_patch": ref.SPL,
@@ -33,24 +33,46 @@ class NeotericTests(unittest.TestCase):
     def test_pins_before_opening_zip(self):
         with self.assertRaisesRegex(ValueError, "size"):
             ref.inspect_reference(self.path)
-        with patch.object(ref, "SIZE", self.path.stat().st_size):
+        test = ref.RELEASES["120951"]._replace(size=self.path.stat().st_size)
+        with patch.dict(ref.RELEASES, {"120951": test}):
             with self.assertRaisesRegex(ValueError, "SHA mismatch"):
                 ref.inspect_reference(self.path)
 
-    @patch.object(ref, "SIZE", len(b"fixture"))
+    @patch.object(ref, "inspect_ota")
+    def test_explicit_releases_do_not_fall_back(self, inspect):
+        self.assertEqual(ref.DEFAULT_RELEASE, "120951")
+        for release, other in (("082438", "120951"), ("120951", "082438")):
+            pin = ref.RELEASES[release]
+            self.assertNotEqual(pin.sha256, ref.RELEASES[other].sha256)
+            with patch.dict(ref.RELEASES, {release: pin._replace(size=self.path.stat().st_size)}):
+                with self.assertRaisesRegex(ValueError, "size"):
+                    ref.inspect_reference(self.path, other)
+                inspect.assert_not_called()
+                inspect.return_value = reference()
+                if release == "082438":
+                    with self.assertRaisesRegex(ValueError, "release timestamp"):
+                        ref.inspect_reference(self.path, release)
+                    inspect.return_value["storage"]["max_timestamp"] = 1796545338
+                _, summary = ref.inspect_reference(self.path, release)
+                self.assertEqual(summary["release"], release)
+                inspect.assert_called_with(self.path, pin.sha256)
+                inspect.reset_mock()
+
+    @patch.dict(ref.RELEASES, {"120951": ref.RELEASES["120951"]._replace(size=len(b"fixture"))})
     @patch.object(ref, "inspect_ota")
     def test_require_linked_metadata_and_known_dynamic_group(self, inspect):
         baseline = reference()
         inspect.return_value = baseline
         _, summary = ref.inspect_reference(self.path)
-        inspect.assert_called_once_with(self.path, ref.SHA256)
+        inspect.assert_called_once_with(self.path, ref.RELEASES["120951"].sha256)
         self.assertTrue(summary["newer_spl_than_crdroid"])
         self.assertTrue(summary["newer_spl_than_donor"])
         self.assertFalse(summary["snapshot_space_verified"])
         self.assertTrue(summary["timestamp_in_release_window"])
         inspect.return_value = deepcopy(baseline)
         inspect.return_value["storage"]["max_timestamp"] = ref.PUBLISHED + 1
-        self.assertFalse(ref.inspect_reference(self.path)[1]["timestamp_in_release_window"])
+        with self.assertRaisesRegex(ValueError, "release timestamp"):
+            ref.inspect_reference(self.path)
         for attr, value in (("device", "marble"), ("sdk", "36"), ("security_patch", "2026-11-01")):
             inspect.return_value = {**baseline, attr: value}
             with self.assertRaisesRegex(ValueError, "metadata mismatch"):

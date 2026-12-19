@@ -10,7 +10,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 
-from tools import init_audit
+from tools import init_audit, device_config, dex_references
 from tools.interface_research import Reader
 from tools.payload_extract import extract_partition, manifest, unpack_zip
 from tools.policy_preflight import FRAMEWORK, HARDWARE
@@ -21,7 +21,8 @@ IDENT = re.compile(r"[A-Za-z0-9._+-]{1,160}")
 MARKERS = ["com.nothing.camera.postproc", "vendor.cnce.hardware.facsvc", "vendor.cnce.hardware.facsvc2",
            "vendor.goodix.hardware.biometrics.fingerprint", "vendor.nxp.nxpnfc",
            "GlyphManager", "GlyphService", "GlyphMatrix", "GlyphInterface", "GlyphHardware",
-           "NothingLed", "GlyphLight", "EssentialKey", "TelephonyBaseUtilsStub"] + [
+           "NothingLed", "GlyphLight", "EssentialKey", "TelephonyBaseUtilsStub",
+           "com.android.nfc_extras", "com.qualcomm.qti.lpa", "com.qualcomm.qti.telephonyservice"] + [
     "vendor.noth.hardware."+name for name in ("camera", "face", "sensor.sensor_extension", "charge",
                                             "security.cryptoeng", "stability", "thermal",
                                             "wifi.hostapd", "wifi.supplicant")]
@@ -103,14 +104,34 @@ def manifest_summary(text):
     return result
 
 
+SIGNER = re.compile(
+    r"(?:V(?:1|2|3\.[01]) )?Signer(?: #\d+)?:?"
+    r"(?: \(minSdkVersion=(\d+)(?: \(dev release=true\))?, maxSdkVersion=(\d+)\))?"
+    r" certificate SHA-256 digest: ([0-9a-fA-F]{64})")
+
+
+def signer_digests(output, sdk=37):
+    # apksigner 36 and 37 have different prefixes. Do not compare the source
+    # stamp or historical signers outside the device's SDK range.
+    result = set()
+    for line in output.splitlines():
+        if line.startswith("V3.2") and "certificate SHA-256 digest" in line:
+            return []
+        match = SIGNER.fullmatch(line.strip())
+        if match and (not match[1] or int(match[1]) <= sdk <= int(match[2])):
+            result.add(match[3].lower())
+    return sorted(result)
+
+
 def signatures(path):
     out = bounded(["apksigner", "verify", "--min-sdk-version", "37", "--max-sdk-version", "37",
-                   "--print-certs", path], MIB)
-    return sorted(re.findall(r"^Signer #[0-9]+ certificate SHA-256 digest: ([0-9a-f]{64})$", out, re.M))
+                   "--print-certs", path], 2*MIB)
+    return signer_digests(out)
 
 
-def dex_markers(path):
-    seen = set()
+def dex_markers(path, inspect_types=False):
+    seen, methods = set(), set()
+    skipped = 0
     size = 0
     count = 0
     with zipfile.ZipFile(path) as archive:
@@ -129,7 +150,16 @@ def dex_markers(path):
                     if value.encode() in raw and (not key.endswith("facsvc") or
                             re.search(re.escape(value.encode())+rb"(?!2)", raw)):
                         seen.add(key)
-    return {"dex": count, "markers": sorted(seen)}
+            if inspect_types:
+                external = dex_references.references(raw, seen)
+                if external is None:
+                    skipped += 1
+                else:
+                    methods.update(external)
+    result = {"dex": count, "markers": sorted(seen)}
+    if inspect_types:
+        result.update(external=sorted(methods), tables_skipped=skipped)
+    return result
 
 
 def inspect_archive(reader, relative, prefix, part, work):
@@ -142,8 +172,11 @@ def inspect_archive(reader, relative, prefix, part, work):
             if (row["uid"] or row["pkg"] in KEY_PACKAGES) and not row["target"]:
                 try:
                     row["signers"] = signatures(path)
-                except (ValueError, subprocess.TimeoutExpired):
+                    if not row["signers"]:
+                        row["signature_error"] = "verified_unparsed"
+                except (ValueError, subprocess.TimeoutExpired) as exc:
                     row["signers"] = []
+                    row["signature_error"] = "timeout" if isinstance(exc, subprocess.TimeoutExpired) else "verify_failed"
             if row["pkg"] in ("android", "com.android.systemui") or (part in HARDWARE and row["target"]):
                 try:
                     info = bounded(["aapt2", "dump", "resources", "--no-values", path])
@@ -153,7 +186,7 @@ def inspect_archive(reader, relative, prefix, part, work):
                     row["resources"] = []
         if not row.get("target"):
             try:
-                row.update(dex_markers(path))
+                row.update(dex_markers(path, inspect_types=True))
             except (ValueError, RuntimeError, zipfile.BadZipFile):
                 row.update(dex=-1, markers=[])
         return row
@@ -252,7 +285,7 @@ def signer_comparison(base, mixed):
             "core_incomplete": sorted(KEY_PACKAGES.intersection(ambiguous))}
 
 
-def compare(base, donor):
+def compare(base, donor, property_output=None):
     hardware = {p: base[p] for p in HARDWARE}
     mixed = {**donor, **hardware}
     control, ids, old, absent, conflicts = view(base)
@@ -271,6 +304,8 @@ def compare(base, donor):
                    "qti_broadcasts": sorted({b for _, _, r in rows for b in r.get("broadcasts", [])}),
                    "key_packages_missing": sorted(KEY_PACKAGES-set(r.get("pkg") for _, _, r in rows))}
         coverage[kind] = notices
+        notices["signature_errors"] = {kind: sum(r.get("signature_error")==kind for _, _, r in rows)
+                                       for kind in ("timeout", "verified_unparsed", "verify_failed")}
         notices["errors_sample"] = [Path(path).name for d in tree.values() for path in d["failed"]][:5]
         for component in ("android", "com.android.systemui"):
             if component not in {r.get("pkg") for _, _, r in rows}:
@@ -298,11 +333,17 @@ def compare(base, donor):
     tracked = [path for path in control if FILES.search(Path(path).name)]
     notice("Peridot component paths", {"tracked": len(tracked), "missing_paths": sorted(set(tracked)-proposed)[:45],
             "donor_otapreopt": "/system/bin/otapreopt_script" in proposed})
-    hits = defaultdict(list)
+    hits, refs = defaultdict(list), defaultdict(list)
+    skipped = 0
     for _, name, row in packages(donor):
         for key in row.get("markers", []):
             hits[key].append(name)
-    notice("Donor DEX name references", {k: [len(v), sorted(v)[:5]] for k, v in sorted(hits.items())})
+        for key in row.get("external", []):
+            refs[key].append(name)
+        skipped += row.get("tables_skipped", 0)
+    notice("Donor DEX references", {"strings": {k: len(v) for k, v in hits.items()},
+            "method_ids_external_to_dex": {k: [len(v), sorted(v)[:10]] for k, v in sorted(refs.items())},
+            "skipped_dex_tables": skipped})
     deltas = {}
     for part in FRAMEWORK:
         a, b = base[part]["props"], donor[part]["props"]
@@ -310,9 +351,13 @@ def compare(base, donor):
                         if a.get(key) != b.get(key)}
     notice("Hardware related property differences", deltas)
     notice("Retained properties", {part: hardware[part]["props"] for part in HARDWARE})
+    config = device_config.plan(base, donor)
+    notice("Peridot config correction", config)
+    if property_output:
+        device_config.stage_properties(config, property_output)
 
 
-def run(role, archive, state, consume):
+def run(role, archive, state, consume, property_output=None):
     if role == "base":
         state.mkdir(mode=0o700)
     elif not state.is_dir() or state.is_symlink():
@@ -349,7 +394,7 @@ def run(role, archive, state, consume):
         with (state/"control.json").open("x") as out:
             json.dump(report, out)
     else:
-        compare(json.loads((state/"control.json").read_text()), report)
+        compare(json.loads((state/"control.json").read_text()), report, property_output)
 
 
 if __name__ == "__main__":
@@ -358,5 +403,8 @@ if __name__ == "__main__":
     parser.add_argument("archive", type=Path)
     parser.add_argument("state", type=Path)
     parser.add_argument("--consume", action="store_true", help="delete private ZIP after verified unpack")
+    parser.add_argument("--property-output", type=Path, help="Stage private property replacements after donor analysis")
     args = parser.parse_args()
-    run(args.role, args.archive, args.state, args.consume)
+    if args.property_output and args.role != "donor":
+        parser.error("--property-output applies to the donor comparison")
+    run(args.role, args.archive, args.state, args.consume, args.property_output)

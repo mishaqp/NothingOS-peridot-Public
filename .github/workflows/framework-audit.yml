@@ -45,7 +45,7 @@ jobs:
       - name: Check retained hardware, framework resources and APK signers
         run: |
           w="$RUNNER_TEMP/port-audit"
-          python3 -m tools.framework_audit donor "$w/donor.zip" "$w/data" --consume
+          python3 -m tools.framework_audit donor "$w/donor.zip" "$w/data" --consume --property-output "$w/properties"
       - name: Remove all private files
         if: always()
         run: rm -rf "$RUNNER_TEMP/port-audit"
