@@ -1,0 +1,39 @@
+name: Donor image format probe
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/donor-probe.yml'
+permissions:
+  contents: read
+concurrency:
+  group: donor-probe
+  cancel-in-progress: false
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tests -v
+      - name: Download observed donor
+        run: |
+          mkdir -p output
+          test "$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')" -ge 6000000
+          curl --fail --location --retry 2 --connect-timeout 30 --max-time 1500 --max-filesize 7516192768 --proto '=https' --proto-redir '=https' -o "$RUNNER_TEMP/donor.zip" 'https://pixeldrain.com/api/file/KeCM4bb6'
+      - name: Read all member headers and verify observed hash
+        run: |
+          python3 tools/probe_donor.py "$RUNNER_TEMP/donor.zip" --sha256 25a6f438022f19ea14f62e1c07c6c30ddea65ca410d102c5db19a08c8c5e75d8 --output output/donor-layout.json
+      - name: Upload metadata only
+        uses: actions/upload-artifact@v4
+        with:
+          name: donor-layout
+          path: output/donor-layout.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: Remove temporary donor
+        if: always()
+        run: rm -f "$RUNNER_TEMP/donor.zip"
