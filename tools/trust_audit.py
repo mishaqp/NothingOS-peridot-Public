@@ -283,10 +283,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--work", required=True, type=Path)
+    parser.add_argument("--check-policy-sources", action="store_true",
+                        help="compare public debug policy declarations on the signed control")
     args = parser.parse_args()
     try:
         with tempfile.TemporaryDirectory(dir=args.work) as tmp:
             report = audit(args.archive, Path(tmp))
+            if args.check_policy_sources and report["self_consistent"]:
+                from tools.policy_sources import inspect
+                result = inspect(Path(tmp))
+                print("::notice title=Control policy source comparison::"+json.dumps(result))
     except ERRORS:
         report = {"self_consistent": False, "flash_allowed": False, "errors": ["input_or_workspace"]}
     from tools.candidate_trust import blockers
