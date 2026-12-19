@@ -2,6 +2,8 @@
 
 Experimental, community research for POCO F6 (peridot). **No flashable ROM exists.**
 
+[Текущий статус порта и результаты проверок](PORT_STATUS.md)
+
 ## Baseline
 - Donor: NothingOS 5.0 marble B006.7 (Android 17 / SDK 37 in system properties).
 - Target reference: official crDroid 13.1 (Android 17) peridot, 2026-11-08, pinned SHA-256.

@@ -64,6 +64,21 @@ class RecoveryInspectionTests(unittest.TestCase):
         self.assertEqual(fox.script_risks(b"dd if=/fixture/recovery of=/tmp/sample\n"
                                           b"# rm /metadata/ota/example\nrm /tmp/test\n"), [])
 
+    def test_test_key_and_unsafe_hooks_block_even_matching_ota(self):
+        report = {"image": {"avb": {"algorithm": 0, "flags": 0}}, "elf_sha256": {},
+                  "script_hints": [{"risks": ["writes_recovery"]}],
+                  "trust": {"certificates": [{"spki_sha256": fox.TEST_SPKI}], "unparsed": 0}}
+        result = fox.review(report, fox.TEST_SPKI)
+        self.assertTrue(result["ota_key_in_otacerts"])
+        self.assertFalse(result["flash_allowed"])
+        self.assertIn("public_test_key_in_otacerts", result["blocking_findings"])
+        self.assertIn("writes_recovery", result["blocking_findings"])
+        self.assertIn("no_embedded_avb_signature", result["blocking_findings"])
+        self.assertIn("ota_key_absent_from_otacerts", fox.review(report, "a"*64)["blocking_findings"])
+        self.assertIsNone(fox.review(report)["ota_key_in_otacerts"])
+        with self.assertRaises(ValueError):
+            fox.review(report, "abcd")
+
     def test_bad_ramdisk_and_cpio_fail_closed(self):
         image = boot(entry("TRAILER!!!"))
         for bad in (image[:-1], image[:4100] + b"\xff"*4 + image[4104:], b""):

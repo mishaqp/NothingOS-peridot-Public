@@ -1,4 +1,4 @@
-"""Static inspection of one pinned OrangeFox peridot recovery. Never mount or run it."""
+"""Static inspection of pinned OrangeFox peridot recoveries. Never mount or run them."""
 import argparse
 import ctypes
 import hashlib
@@ -16,6 +16,8 @@ PINS = {
     "7": (56565915, "f0f04589b68fe096b6ff1fb522bc1b3598d1cb15d3692615b5e9607de30e62b0"),
     "9": (58402138, "79836e10a864492f1762b68ef8ec8bd3b32112d587176d2f33f51c0d676be8ab"),
 }
+# Public testkey.x509.pem, independently fingerprinted as described in docs/KYNE_AUDIT.md.
+TEST_SPKI = "ef57b690165cb561b5026922c00d2d6574e8b184fa7d161e076f06e06e6d35db"
 MIB = 1024**2
 MOUNTS = {"/data", "/metadata", "/system", "/system_ext", "/product", "/vendor",
           "/odm", "/system_dlkm", "/vendor_dlkm", "/super", "/recovery", "/boot",
@@ -214,6 +216,33 @@ def trust_inventory(files):
             "payload_spki_sha256": payload_keys, "unparsed": unreadable}
 
 
+def review(report, ota_spki=None):
+    """Block known unsafe samples. Absence of a known issue never authorizes installation."""
+    findings = {risk for script in report["script_hints"] for risk in script["risks"]}
+    avb = report["image"]["avb"]
+    if not avb.get("algorithm") or not avb.get("public_key_blob_sha256"):
+        findings.add("no_embedded_avb_signature")
+    if avb.get("flags"):
+        findings.add("nonzero_avb_flags")
+    programs = report["elf_sha256"]
+    if not {"bootctl", "recovery", "update_engine_sideload", "snapuserd"} <= programs.keys():
+        findings.add("incomplete_virtual_ab_inventory")
+    trust = report["trust"]
+    keys = {item["spki_sha256"] for item in trust["certificates"]}
+    if TEST_SPKI in keys:
+        findings.add("public_test_key_in_otacerts")
+    if not keys or trust["unparsed"]:
+        findings.add("incomplete_ota_certificate_inventory")
+    match = None
+    if ota_spki is not None:
+        if not re.fullmatch("[0-9a-f]{64}", ota_spki):
+            raise ValueError("invalid OTA SPKI digest")
+        match = ota_spki in keys
+        if not match:
+            findings.add("ota_key_absent_from_otacerts")
+    return {"blocking_findings": sorted(findings), "ota_key_in_otacerts": match, "flash_allowed": False}
+
+
 def summarize(image):
     header, raw = ramdisk(image)
     files = regular_files(raw)
@@ -249,7 +278,7 @@ def summarize(image):
                        "decryption_tested": False, "snapshot_status_known": False, "flash_allowed": False}}
 
 
-def audit(path):
+def audit(path, ota_spki=None):
     with path.open("rb") as source:
         size = path.stat().st_size
         if size not in {pin[0] for pin in PINS.values()}:
@@ -267,15 +296,16 @@ def audit(path):
                 raise ValueError("invalid recovery entry")
             report = summarize(archive.read(info))
     return {"archive": {"version": f"R12.0_{version}_crypto-peridot", "sha256": digest,
-                        "third_party_pin": True}, **report}
+                        "third_party_pin": True}, "review": review(report, ota_spki), **report}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--ota-spki-sha256", help="Compare the SHA-256 of a known OTA public key in DER SPKI format")
     args = parser.parse_args()
-    report = audit(args.archive)
+    report = audit(args.archive, args.ota_spki_sha256)
     if args.out:
         with args.out.open("x") as handle:
             json.dump(report, handle, indent=2)

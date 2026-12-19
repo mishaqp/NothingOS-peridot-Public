@@ -40,10 +40,53 @@ For a supplied candidate, the check also reconstructs each protected partition
 in a private temporary directory and compares its digest and size to the
 pinned reference. Unsupported payload operations abort the check. The
 `verified_protected_partitions` list excludes the framework and the two
-AVB review exceptions. This does not verify signatures or rollback indexes.
+AVB review exceptions. The separate candidate signature checks are described below.
 Use `--verify-control` to exercise the same logic against the unmodified OTA. Never change declared dates to conceal an older framework.
 
 [Run 50547806004](https://github.com/mishaqp/NothingOS-peridot-Public/actions/runs/50547806004)
 reconstructed all 33 protected partitions from the original 38-partition
 crDroid payload. These include boot, init_boot, vendor_boot, dtbo, recovery,
 system_dlkm, vendor_dlkm, modem, vendor and odm. No candidate OTA was tested.
+
+## Проверки на реальных образах Android 17
+
+[Подписи контрольной OTA](https://github.com/mishaqp/NothingOS-peridot-Public/actions/runs/50550717397)
+проверены OpenSSL и Android 17 avbtool. Совпадают подписи ZIP, метаданных
+и тела payload, ключи дочерних записей и дескрипторы AVB. **В корневом
+vbmeta стоят флаги 3**. Они отключают проверку и дерево целостности.
+Перенос такого vbmeta исключён. Успех задания означает, что оно проверило
+математическую согласованность подписей. Доверие загрузчика и recovery
+к этим ключам не установлено.
+
+| Подписанный узел | Индекс отката | Позиция в цепочке | Покрытие |
+| --- | ---: | ---: | --- |
+| vbmeta | 0 | 0 | dtbo, init_boot, vendor_boot, odm, vendor, vendor_dlkm и три дочерних узла |
+| recovery | 1793491200 | 1 | recovery |
+| vbmeta_system | 1793491200 | 2 | product, system, system_dlkm, system_ext |
+| boot | 1793491200 | 3 | boot |
+
+Все четыре узла имеют алгоритм SHA256_RSA2048. Позиции для дочерних
+разделов прочитаны из дескрипторов родителя. Отдельно проверяйте аппаратные
+индексы отката и доверенные отпечатки перед разработкой выпуска.
+Проверка локального кандидата требует OpenSSL 3 и Android avbtool в PATH.
+Она восстанавливает образы во временной директории, проверяет подписи,
+отсутствие флагов отключения, покрытие разделов, позиции и минимальные
+индексы отката из контрольного прогона. Это минимальная граница для crDroid.
+Более новая исходная система может требовать других значений.
+Доступные команды проверки не выдают разрешения на установку.
+
+[Проверка файловых систем и postinstall](https://github.com/mishaqp/NothingOS-peridot-Public/actions/runs/50550717307)
+подтвердила ext4 на семи логических разделах crDroid. Обе программы
+postinstall присутствуют. У донора system в EROFS, исходный параметр
+FILESYSTEM_TYPE_system из crDroid для него неверен. В архиве обе программы
+отмечены как необязательные. Точную реакцию update_engine на ошибку
+монтирования предстоит проверить. Инструмент ниже заново определяет
+тип ФС по образу, сверяет с fstab, проверяет оба пути и сохраняет исходные
+флаги optional. Он создаёт отдельный текстовый файл. Для итоговых
+target-files его потребуется сверить с заново собранными разделами.
+
+```sh
+python3 -m tools.postinstall "$BASE_ZIP" "$DONOR_ZIP" --output /private/work/postinstall_config.txt
+```
+
+См. [разметку и FBE](PERIDOT_STORAGE.md) и [проверки конкретного recovery](KYNE_AUDIT.md).
