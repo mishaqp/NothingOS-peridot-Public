@@ -141,6 +141,35 @@ def select_inputs(framework, target):
     extras=sorted(str(p.relative_to(framework)) for p in framework.glob("*/*_oem.cil"))
     return paths,version,genfs_version,extras
 
+def diagnostic_context(diagnostic, paths):
+    """Expose only known compiler phases, input indexes and CIL statement kinds."""
+    phases = ("failed to build ast", "failed to resolve ast", "failed to compile",
+              "failed to parse", "invalid syntax", "invalid token", "invalid argument",
+              "failed to generate", "failed to create", "failed to load", "failed to open",
+              "failed to read", "failed to write", "unsupported", "policy version",
+              "invalid permission", "invalid class", "invalid name", "invalid file",
+              "invalid context", "invalid type", "invalid rule", "invalid number",
+              "invalid keyword", "invalid statement", "invalid character")
+    kinds = {"genfscon", "type", "typetransition", "typeattributeset", "allow",
+             "neverallow", "class", "classorder", "permissionx", "allowx", "dontaudit",
+             "netlink", "ioctl", "expandtypeattribute", "constrain", "mlsconstrain",
+             "typeattribute", "filecon", "sid", "sidorder", "sidcontext", "booleanif"}
+    locations = []
+    for index, path in enumerate(paths):
+        for match in re.finditer(re.escape(str(path).lower()) + r":([0-9]{1,9})", diagnostic):
+            line = int(match.group(1))
+            with path.open(errors="replace") as source:
+                text = next((v for n,v in enumerate(source,1) if n == line), "")
+            token = re.match(r"\s*\(([a-z]+)", text)
+            kind = token.group(1) if token and token.group(1) in kinds else "other"
+            locations.append([index, line, kind])
+            if len(locations) == 5:
+                break
+    return {"phases": [p for p in phases if p in diagnostic],
+            "locations": locations, "empty_inputs": [i for i,p in enumerate(paths) if not p.stat().st_size],
+            "lines": len(diagnostic.splitlines())}
+
+
 def compile_policy(framework,target,work,output):
     try:
         paths,version,genfs,extras=select_inputs(framework,target)
@@ -161,7 +190,8 @@ def compile_policy(framework,target,work,output):
                     "syntax":"syntax error","duplicate":"duplicate",
                     "unknown":"unknown","invalid":"invalid"}.items()}
                 result={"status":"compiled" if p.returncode==0 and compiled.is_file() else "compile_failed",
-                        "returncode":p.returncode,"diagnostic_categories":categories}
+                        "returncode":p.returncode,"diagnostic_categories":categories,
+                        "context":diagnostic_context(diagnostic,paths)}
             except (OSError,subprocess.TimeoutExpired) as e:
                 result={"status":"compiler_unavailable_or_timeout","error":type(e).__name__}
             result.update({"vendor_mapping_version":version,"genfs_version":genfs,
@@ -170,7 +200,8 @@ def compile_policy(framework,target,work,output):
                                       "sha256":hashlib.sha256(x.read_bytes()).hexdigest()} for x in paths]})
     result["scope"]="Host secilc; standard Android 17 split-policy inputs; not a runtime or boot verdict"
     output.write_text(json.dumps(result,indent=2)+"\n")
-    print("Policy experiment:",result["status"],flush=True)
+    summary = {key: result[key] for key in ("status", "returncode", "context", "diagnostic_categories") if key in result}
+    print("::notice title=Policy experiment::"+json.dumps(summary),flush=True)
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)

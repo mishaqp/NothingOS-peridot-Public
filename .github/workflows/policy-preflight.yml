@@ -2,13 +2,13 @@ name: Split SELinux policy experiment
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, research/peridot-policy]
     paths:
       - '.github/workflows/policy-preflight.yml'
 permissions:
   contents: read
 concurrency:
-  group: policy-preflight
+  group: policy-preflight-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   policy:
