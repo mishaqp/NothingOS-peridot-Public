@@ -29,6 +29,7 @@ jobs:
         run: |
           test "$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')" -ge 9000000
           python3 -m tools.resumable_download 'https://downloads.sourceforge.net/project/crdroid/peridot/13.x/crDroidAndroid-17.0-20261108-peridot-v13.1.zip' "$RUNNER_TEMP/policy-work/base.zip" --size 2795536103 --sha256 ca30b3021a3da688c6277eb07460a2a04d4dbf04aa4eb29661a49572c3e2e071
+      # System-as-root aliases are now verified by hashes of the extracted files.
       - name: Extract and validate full baseline policy inputs
         run: |
           w="$RUNNER_TEMP/policy-work"
