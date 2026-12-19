@@ -1,0 +1,165 @@
+"""Read-only SELinux compile experiment using the pinned full ROMs, never publish policies."""
+import argparse
+import hashlib
+import json
+import re
+import resource
+import subprocess
+import tempfile
+from pathlib import Path
+from tools.interface_research import Reader
+from tools.payload_extract import unpack_zip, manifest, extract_partition
+from tools.super_research import merge, read_lp, select, extract
+
+FRAMEWORK = ("system", "system_ext", "product")
+HARDWARE = ("vendor", "odm")
+LIMIT = 64 * 1024 * 1024
+SAFE_NAME = re.compile(r"[A-Za-z0-9_.-]+\Z")
+
+def read_policy(reader, path, destination):
+    if reader.format == "erofs":
+        command = ["dump.erofs", "--cat", "--path="+path, reader.img]
+    elif reader.format == "ext4":
+        command = ["debugfs", "-R", "cat "+path, reader.img]
+    else:
+        raise ValueError("unsupported partition format")
+    def limit():
+        resource.setrlimit(resource.RLIMIT_FSIZE, (LIMIT,LIMIT))
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with destination.open("xb") as f:
+        result = subprocess.run(command, stdout=f, stderr=subprocess.DEVNULL,
+                                timeout=120, preexec_fn=limit)
+    if result.returncode or destination.stat().st_size >= LIMIT:
+        raise ValueError("policy reader failed")
+    if not destination.stat().st_size and destination.suffix == ".cil":
+        # Empty CIL fragments are permissible; keep the exact file.
+        pass
+
+def collect(image, part, output):
+    reader = Reader(image)
+    roots = ("/system/etc/selinux", "/etc/selinux") if part == "system" else ("/etc/selinux", "/"+part+"/etc/selinux")
+    candidates = [(root,reader.list(root)) for root in roots]
+    valid = [(root,names) for root,names in candidates if names]
+    if len(valid) != 1:
+        raise ValueError("missing or ambiguous policy directory: "+part)
+    root,names = valid[0]
+    for name in names:
+        if SAFE_NAME.fullmatch(name) and (name.endswith(".cil") or name in ("plat_sepolicy_vers.txt","genfs_labels_version.txt")):
+            read_policy(reader,root+"/"+name,output/part/name)
+    if "mapping" in names:
+        names = reader.list(root+"/mapping")
+        if names is None:
+            raise ValueError("unreadable policy mapping directory")
+        for name in names:
+            if SAFE_NAME.fullmatch(name) and name.endswith(".cil"):
+                read_policy(reader,root+"/mapping/"+name,output/part/"mapping"/name)
+
+def collect_base(archive, work, output):
+    payload = work/"policy-payload.bin"
+    unpack_zip(archive,payload)
+    archive.unlink()
+    with payload.open("rb") as f:
+        parts,offset,block = manifest(f)
+        for part in FRAMEWORK+HARDWARE:
+            with tempfile.TemporaryDirectory(dir=work) as d:
+                image=Path(d)/"partition.img"
+                extract_partition(f,parts[part],offset,block,image)
+                collect(image,part,output)
+                print("Verified target policy sources:",part,flush=True)
+    payload.unlink()
+
+def collect_donor(archive, work, output):
+    raw=work/"policy-super.raw"
+    merge(archive,raw)
+    archive.unlink()
+    with raw.open("rb") as f:
+        layout=read_lp(f,raw.stat().st_size)
+        for part in FRAMEWORK:
+            key=select(layout["partitions"],part)
+            if not key:
+                raise ValueError("missing donor framework partition")
+            with tempfile.TemporaryDirectory(dir=work) as d:
+                image=Path(d)/"partition.img"
+                with image.open("xb") as dest:
+                    extract(f,layout["partitions"][key]["extents"],dest)
+                collect(image,part,output)
+                print("Verified donor policy sources:",part,flush=True)
+    raw.unlink()
+
+def select_inputs(framework, target):
+    version=(target/"vendor/plat_sepolicy_vers.txt").read_text().strip()
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?",version):
+        raise ValueError("invalid vendor policy mapping version")
+    genfs=target/"vendor/genfs_labels_version.txt"
+    value=genfs.read_text().strip() if genfs.exists() else ""
+    genfs_version=int(value) if re.fullmatch(r"[0-9]{6}",value) else 202404
+    specs=[
+        (framework,"system/plat_sepolicy.cil",True),
+        (framework,f"system/mapping/{version}.cil",True),
+        (framework,f"system/mapping/{version}.compat.cil",False),
+        (framework,"system_ext/system_ext_sepolicy.cil",False),
+        (framework,f"system_ext/mapping/{version}.cil",False),
+        (framework,f"system_ext/mapping/{version}.compat.cil",False),
+        (framework,"product/product_sepolicy.cil",False),
+        (framework,f"product/mapping/{version}.cil",False),
+        (target,"vendor/plat_pub_versioned.cil",True),
+        (target,"vendor/vendor_sepolicy.cil",True),
+        (target,"odm/odm_sepolicy.cil",False),
+        (framework,f"system/plat_sepolicy_genfs_{genfs_version}.cil",genfs_version>=202504),
+    ]
+    paths=[]
+    for root,name,required in specs:
+        path=root/name
+        if path.is_file():
+            paths.append(path)
+        elif required:
+            raise ValueError("missing required policy input "+name)
+    extras=sorted(str(p.relative_to(framework)) for p in framework.glob("*/*_oem.cil"))
+    return paths,version,genfs_version,extras
+
+def compile_policy(framework,target,work,output):
+    try:
+        paths,version,genfs,extras=select_inputs(framework,target)
+    except (OSError,ValueError) as e:
+        # Never publish contents or absolute input paths.
+        result={"status":"input_selection_failed","error":str(e) if isinstance(e,ValueError) else type(e).__name__}
+    else:
+        with tempfile.TemporaryDirectory(dir=work) as d:
+            compiled=Path(d)/"compiled"
+            # Neverallow checks stay enabled; stricter than init's runtime invocation.
+            args=["secilc","-m","-M","true","-G","-c","30","-o",str(compiled),"-f","/dev/null"]
+            try:
+                p=subprocess.run(args+[str(x) for x in paths],stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT,timeout=240)
+                diagnostic=p.stdout.decode(errors="replace").lower()
+                categories={k:diagnostic.count(v) for k,v in {
+                    "resolve":"failed to resolve","neverallow":"neverallow",
+                    "syntax":"syntax error","duplicate":"duplicate",
+                    "unknown":"unknown","invalid":"invalid"}.items()}
+                result={"status":"compiled" if p.returncode==0 and compiled.is_file() else "compile_failed",
+                        "returncode":p.returncode,"diagnostic_categories":categories}
+            except (OSError,subprocess.TimeoutExpired) as e:
+                result={"status":"compiler_unavailable_or_timeout","error":type(e).__name__}
+            result.update({"vendor_mapping_version":version,"genfs_version":genfs,
+                           "unselected_oem_fragments":extras,
+                           "inputs":[{"file":str(x.relative_to(framework if x.is_relative_to(framework) else target)),
+                                      "sha256":hashlib.sha256(x.read_bytes()).hexdigest()} for x in paths]})
+    result["scope"]="Host secilc; standard Android 17 split-policy inputs; not a runtime or boot verdict"
+    output.write_text(json.dumps(result,indent=2)+"\n")
+    print("Policy experiment:",result["status"],flush=True)
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("role",choices=("base","donor","compile"))
+    parser.add_argument("--archive",type=Path)
+    parser.add_argument("--work",required=True,type=Path)
+    parser.add_argument("--framework",required=True,type=Path)
+    parser.add_argument("--target",type=Path)
+    parser.add_argument("--output",type=Path)
+    a=parser.parse_args()
+    if a.role=="base": collect_base(a.archive,a.work,a.framework)
+    elif a.role=="donor": collect_donor(a.archive,a.work,a.framework)
+    else: compile_policy(a.framework,a.target,a.work,a.output)
+
+if __name__=="__main__":
+    main()
