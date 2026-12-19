@@ -1,0 +1,330 @@
+"""Private, read-only framework and device integration checks for the pinned ROMs."""
+import argparse
+from collections import defaultdict
+import json
+from pathlib import Path
+import re
+import resource
+import subprocess
+import tempfile
+import xml.etree.ElementTree as ET
+import zipfile
+
+from tools import init_audit
+from tools.interface_research import Reader
+from tools.payload_extract import extract_partition, manifest, unpack_zip
+from tools.policy_preflight import FRAMEWORK, HARDWARE
+from tools.super_research import extract, merge, read_lp, select
+
+MIB = 1024**2
+IDENT = re.compile(r"[A-Za-z0-9._+-]{1,160}")
+MARKERS = ["com.nothing.camera.postproc", "vendor.cnce.hardware.facsvc", "vendor.cnce.hardware.facsvc2",
+           "vendor.goodix.hardware.biometrics.fingerprint", "vendor.nxp.nxpnfc",
+           "GlyphManager", "GlyphService", "GlyphMatrix", "GlyphInterface", "GlyphHardware",
+           "NothingLed", "GlyphLight", "EssentialKey", "TelephonyBaseUtilsStub"] + [
+    "vendor.noth.hardware."+name for name in ("camera", "face", "sensor.sensor_extension", "charge",
+                                            "security.cryptoeng", "stability", "thermal",
+                                            "wifi.hostapd", "wifi.supplicant")]
+PROPS = {"ro.product.device", "ro.product.mod_device", "ro.media.xml_variant.profiles",
+         "vendor.media.target_variant", "ro.vendor.qti.va_aosp.support", "ro.bluetooth.leaudio_offload.supported",
+         "persist.bluetooth.leaudio_offload.disabled", "ro.vendor.localhbm.enable", "ro.build.type",
+         "ro.build.version.security_patch", "ro.vendor.build.security_patch", "ro.control_privapp_permissions",
+         "ro.product.system.device", "ro.product.product.device", "ro.product.system_ext.device",
+         "ro.product.vendor.device", "ro.product.odm.device", "ro.hardware.egl", "ro.hardware.vulkan"}
+KEY_PACKAGES = {"android", "com.android.systemui", "com.android.phone", "com.android.settings",
+                "com.qualcomm.qti.uimGbaApp", "vendor.qti.iwlan", "org.codeaurora.ims", "vendor.qti.imsrcs"}
+BROADCASTS = {"org.codeaurora.intent.action.RADIO_POWER_STATE", "org.codeaurora.intent.action.ESSENTIAL_RECORDS_LOADED"}
+FILES = re.compile(r"telephony|qcril|\.ims\.|^ims\.|^uim|^wfd|qccsys|qspa|Nfc|SecureElement|"
+                   r"Peridot|libims|libimscamera|libprocessgroup_shim|libbinder_shim|libaudioroute-v34|"
+                   r"libtinyxml2-v34|^otapreopt_script$|^FrameworksUtilsSysService", re.I)
+
+
+def notice(name, data):
+    text = json.dumps(data, separators=(",", ":")).replace("%", "%25")
+    if len(text) > 5500:
+        raise ValueError("split report into smaller sections")
+    print("::notice title="+name+"::"+text, flush=True)
+
+
+def bounded(args, limit=32*MIB, output=None):
+    def restrict():
+        resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+    with tempfile.TemporaryFile() if output is None else output.open("xb") as dst:
+        r = subprocess.run(args, stdout=dst, stderr=subprocess.DEVNULL, timeout=60, preexec_fn=restrict)
+        if r.returncode or dst.tell() >= limit:
+            raise ValueError("host reader rejected input or reached bound")
+        if output is None:
+            dst.seek(0)
+            return dst.read().decode(errors="replace")
+
+
+def copy_file(reader, path, output):
+    if reader.format == "erofs":
+        args = ["dump.erofs", "--cat", "--path="+path, reader.img]
+    elif reader.format == "ext4":
+        args = ["debugfs", "-R", "cat "+path, reader.img]
+    else:
+        raise ValueError("unsupported file system")
+    bounded(args, 480*MIB, output)
+
+
+def manifest_summary(text):
+    """Parse only named fields from Android SDK aapt dump xmltree output."""
+    sections = []
+    for line in text.splitlines():
+        element = re.match(r"\s*E: ([\w-]+)", line)
+        if element:
+            sections.append((element[1], {}))
+            continue
+        attr = re.match(r'\s*A: (?:android:)?([\w]+)(?:\(0x[0-9a-fA-F]+\))?=(.*)', line)
+        if attr and sections:
+            sections[-1][1][attr[1]] = attr[2].split(" (Raw:", 1)[0].strip('"')
+    if not sections or sections[0][0] != "manifest":
+        raise ValueError("missing manifest")
+    def field(attrs, name):
+        value = attrs.get(name, "")
+        return value if IDENT.fullmatch(value) else ""
+    pkg = field(sections[0][1], "package")
+    if not pkg:
+        raise ValueError("missing package")
+    result = {"pkg": pkg, "uid": field(sections[0][1], "sharedUserId"),
+              "target": "", "required": [], "broadcasts": [], "provided": []}
+    for kind, attrs in sections:
+        name = field(attrs, "name")
+        if kind == "overlay":
+            result["target"] = field(attrs, "targetPackage")
+        if kind == "protected-broadcast" and name in BROADCASTS:
+            result["broadcasts"].append(name)
+        if kind == "library" and name:
+            result["provided"].append(name)
+        if kind == "uses-library" and name and not re.fullmatch(r"(?:false|(?:\(type 0x12\))?0x0+)", attrs.get("required", "")):
+            result["required"].append(name)
+    return result
+
+
+def signatures(path):
+    out = bounded(["apksigner", "verify", "--min-sdk-version", "37", "--max-sdk-version", "37",
+                   "--print-certs", path], MIB)
+    return sorted(re.findall(r"^Signer #[0-9]+ certificate SHA-256 digest: ([0-9a-f]{64})$", out, re.M))
+
+
+def dex_markers(path):
+    seen = set()
+    size = 0
+    count = 0
+    with zipfile.ZipFile(path) as archive:
+        for entry in archive.infolist():
+            if not re.fullmatch(r"classes[0-9]*\.dex", entry.filename):
+                continue
+            size += entry.file_size
+            if size > 200*MIB or count >= 64:
+                raise ValueError("DEX budget exceeded")
+            raw = archive.read(entry)
+            if not raw.startswith(b"dex\n"):
+                raise ValueError("bad DEX")
+            count += 1
+            for key in MARKERS:
+                for value in (key, key.replace(".", "/")):
+                    if value.encode() in raw and (not key.endswith("facsvc") or
+                            re.search(re.escape(value.encode())+rb"(?!2)", raw)):
+                        seen.add(key)
+    return {"dex": count, "markers": sorted(seen)}
+
+
+def inspect_archive(reader, relative, prefix, part, work):
+    with tempfile.TemporaryDirectory(dir=work) as d:
+        path = Path(d)/("input"+Path(relative).suffix)
+        copy_file(reader, prefix+"/"+relative, path)
+        row = {}
+        if relative.endswith(".apk"):
+            row = manifest_summary(bounded(["aapt", "dump", "xmltree", path, "AndroidManifest.xml"]))
+            if (row["uid"] or row["pkg"] in KEY_PACKAGES) and not row["target"]:
+                try:
+                    row["signers"] = signatures(path)
+                except (ValueError, subprocess.TimeoutExpired):
+                    row["signers"] = []
+            if row["pkg"] in ("android", "com.android.systemui") or (part in HARDWARE and row["target"]):
+                try:
+                    info = bounded(["aapt2", "dump", "resources", "--no-values", path])
+                    row["resources"] = sorted(set(re.findall(
+                        r"resource 0x[\da-fA-F]+ (?:[\w.]+:)?([a-z]+/[\w.]+)", info)))
+                except (ValueError, subprocess.TimeoutExpired):
+                    row["resources"] = []
+        if not row.get("target"):
+            try:
+                row.update(dex_markers(path))
+            except (ValueError, RuntimeError, zipfile.BadZipFile):
+                row.update(dex=-1, markers=[])
+        return row
+
+
+def xml_info(data):
+    if not data or b"<!DOCTYPE" in data.upper() or b"<!ENTITY" in data.upper():
+        raise ValueError("bad system config")
+    root = ET.fromstring(data)
+    return {element.get("name"): element.get("file") for element in root.findall("library")
+            if IDENT.fullmatch(element.get("name", "")) and element.get("file")}
+
+
+def scan(image, part, work):
+    reader = Reader(image)
+    prefixes = ("/system", "") if part == "system" else ("", "/"+part)
+    prefix = next((p for p in prefixes if reader.list(p+"/etc")), None)
+    if prefix is None:
+        raise ValueError("partition root not found")
+    props, archives, libraries = {}, {}, {}
+    failed, files = [], []
+    def listing(rel):
+        return reader.list(prefix+"/"+rel) or []
+    for rel in ("build.prop", "etc/build.prop"):
+        data = reader.read(prefix+"/"+rel) or b""
+        for line in data.decode(errors="replace").splitlines():
+            key, _, val = line.partition("=")
+            if (key in PROPS or key.startswith("bluetooth.profile.")) and IDENT.fullmatch(val):
+                props[key] = val
+    for folder in ("app", "priv-app", "overlay", "framework", "bin", "lib64", "etc/permissions",
+                   "etc/init", "etc/sysconfig", "etc/seccomp_policy"):
+        names = listing(folder)
+        for name in names:
+            relative = folder+"/"+name
+            if folder in ("etc/permissions", "etc/sysconfig") and name.endswith(".xml"):
+                try:
+                    libraries.update(xml_info(reader.read(prefix+"/"+relative)))
+                except (ET.ParseError, ValueError):
+                    failed.append(relative)
+            paths = [relative]
+            if folder in ("app", "priv-app", "overlay") and not name.endswith(".apk"):
+                paths = [relative+"/"+p for p in listing(relative) if p.endswith(".apk")]
+            for rel in paths:
+                files.append("/"+part+"/"+rel)
+                if rel.endswith((".apk", ".jar")):
+                    try:
+                        archives[rel] = inspect_archive(reader, rel, prefix, part, work)
+                    except (ValueError, zipfile.BadZipFile, subprocess.TimeoutExpired):
+                        failed.append(rel)
+    if not files:
+        raise ValueError("no inventory for "+part)
+    return {"archives": archives, "failed": failed, "files": files, "props": props, "libraries": libraries,
+            "init": init_audit.scan(image, part)}
+
+
+def packages(tree):
+    return [(part, Path(path).name, row) for part, data in tree.items() for path, row in data["archives"].items()]
+
+
+def view(tree):
+    rows = packages(tree)
+    libs = {name for data in tree.values() for name in data["libraries"]}
+    libs.update(name for _, _, row in rows for name in row.get("provided", []))
+    files = {path for data in tree.values() for path in data["files"]}
+    ids = {row["pkg"] for _, _, row in rows if "pkg" in row}
+    unresolved = {(row["pkg"], lib) for _, _, row in rows for lib in row.get("required", []) if lib not in libs}
+    missing = {lib for data in tree.values() for lib, path in data["libraries"].items()
+               if re.fullmatch(r"/(?:system|system_ext|product)/framework/[^/]+\.jar", path) and path not in files}
+    uids = defaultdict(dict)
+    for _, _, row in rows:
+        if row.get("uid") and row.get("signers"):
+            uids[row["uid"]][row["pkg"]] = tuple(row["signers"])
+    conflicts = {uid: sorted(members) for uid, members in uids.items() if len(set(members.values())) > 1}
+    return files, ids, unresolved, missing, conflicts
+
+
+def compare(base, donor):
+    hardware = {p: base[p] for p in HARDWARE}
+    mixed = {**donor, **hardware}
+    control, ids, old, absent, conflicts = view(base)
+    proposed, newids, new, missing, problems = view(mixed)
+    for kind, tree in (("base", base), ("mixed", mixed)):
+        rows = packages(tree)
+        core = {r["pkg"]: r["signers"] for _, _, r in rows if r.get("pkg") in KEY_PACKAGES and r.get("signers")}
+        notices = {"packages": sum("pkg" in r for _, _, r in rows), "dex": sum(r.get("dex", 0)>0 for _, _, r in rows),
+                   "dex_errors": sum(r.get("dex")==-1 for _, _, r in rows),
+                   "failed_scans": {p: len(d["failed"]) for p, d in tree.items()},
+                   "verified_signer_sets": sum(bool(r.get("signers")) for _, _, r in rows),
+                   "unverified": [n for _, n, r in rows if r.get("signers") == []][:15],
+                   "same_key_as_android": sorted(k for k, v in core.items() if v == core.get("android")),
+                   "qti_broadcasts": sorted({b for _, _, r in rows for b in r.get("broadcasts", [])}),
+                   "key_packages_missing": sorted(KEY_PACKAGES-set(r.get("pkg") for _, _, r in rows))}
+        notice(kind+" APK coverage", notices)
+        for component in ("android", "com.android.systemui"):
+            if component not in {r.get("pkg") for _, _, r in rows}:
+                raise ValueError("core APK inventory incomplete")
+        targets = {r["pkg"]: set(r["resources"]) for _, _, r in rows if r.get("resources")}
+        rros = {}
+        for part, name, r in rows:
+            if part in HARDWARE and r.get("target") in targets and r.get("resources"):
+                overlay = {x for x in r["resources"] if not x.startswith(("xml/", "drawable/"))}
+                unknown = sorted(overlay-targets[r["target"]])
+                rros[name] = [len(overlay), len(unknown), unknown[:5]]
+        notice(kind+" retained overlay resource names", dict(list(rros.items())[:14]))
+    notice("Java package deltas", {"new_required_library_gaps": sorted(new-old)[:18],
+            "new_configured_jar_gaps": sorted(missing-absent)[:15],
+            "changed_shared_uid_signer_groups": {u: p[:12] for u, p in problems.items() if conflicts.get(u)!=p},
+            "new_missing_overlay_targets": sorted({r["target"] for _, _, r in packages(hardware)
+                if r.get("target") in ids-newids})[:15], "flash_allowed": False})
+    tracked = [path for path in control if FILES.search(Path(path).name)]
+    notice("Peridot component paths", {"tracked": len(tracked), "missing_paths": sorted(set(tracked)-proposed)[:45],
+            "donor_otapreopt": "/system/bin/otapreopt_script" in proposed})
+    hits = defaultdict(list)
+    for _, name, row in packages(donor):
+        for key in row.get("markers", []):
+            hits[key].append(name)
+    notice("Donor DEX name references", {k: [len(v), sorted(v)[:5]] for k, v in sorted(hits.items())})
+    deltas = {}
+    for part in FRAMEWORK:
+        a, b = base[part]["props"], donor[part]["props"]
+        deltas[part] = {key: [a.get(key), b.get(key)] for key in sorted(set(a)|set(b))
+                        if a.get(key) != b.get(key)}
+    notice("Hardware related property differences", deltas)
+    notice("Retained properties", {part: hardware[part]["props"] for part in HARDWARE})
+    init_audit.compare({p: d["init"] for p, d in base.items()}, {p: d["init"] for p, d in donor.items()})
+
+
+def run(role, archive, state, consume):
+    if role == "base":
+        state.mkdir(mode=0o700)
+    elif not state.is_dir() or state.is_symlink():
+        raise ValueError("missing private control")
+    report = {}
+    with tempfile.TemporaryDirectory(dir=state) as d:
+        work = Path(d)
+        source = work/"source"
+        if role == "base":
+            unpack_zip(archive, source)
+        else:
+            merge(archive, source)
+        if consume:
+            archive.unlink()
+        with source.open("rb") as stream:
+            if role == "base":
+                parts, offset, block = manifest(stream)
+            else:
+                parts = read_lp(stream, source.stat().st_size)["partitions"]
+            for part in FRAMEWORK + (HARDWARE if role=="base" else ()):
+                image = work/"partition.img"
+                if role == "base":
+                    extract_partition(stream, parts[part], offset, block, image)
+                else:
+                    key = select(parts, part)
+                    if key is None:
+                        raise ValueError("missing donor framework")
+                    with image.open("xb") as dst:
+                        extract(stream, parts[key]["extents"], dst)
+                report[part] = scan(image, part, work)
+                print("Inspected", part, len(report[part]["archives"]), flush=True)
+                image.unlink()
+    if role == "base":
+        with (state/"control.json").open("x") as out:
+            json.dump(report, out)
+    else:
+        compare(json.loads((state/"control.json").read_text()), report)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("role", choices=("base", "donor"))
+    parser.add_argument("archive", type=Path)
+    parser.add_argument("state", type=Path)
+    parser.add_argument("--consume", action="store_true", help="delete private ZIP after verified unpack")
+    args = parser.parse_args()
+    run(args.role, args.archive, args.state, args.consume)
