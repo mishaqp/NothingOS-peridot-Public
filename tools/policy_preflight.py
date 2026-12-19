@@ -37,7 +37,7 @@ def read_policy(reader, path, destination, max_bytes=LIMIT):
 
 def collect_directory(reader, root, names, output):
     for name in names:
-        if SAFE_NAME.fullmatch(name) and (name.endswith(".cil") or name in ("plat_sepolicy_vers.txt","genfs_labels_version.txt")):
+        if SAFE_NAME.fullmatch(name) and (name.endswith((".cil", "_hwservice_contexts", "_service_contexts")) or name in ("plat_sepolicy_vers.txt","genfs_labels_version.txt")):
             read_policy(reader,root+"/"+name,output/name)
     if "mapping" in names:
         names = reader.list(root+"/mapping")

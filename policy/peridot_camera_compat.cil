@@ -1,0 +1,5 @@
+; Donor platform references this Xiaomi postprocessing label. The pinned
+; peridot stack does not declare it. Leave it unbound, with no aliases,
+; role assignment, new allow rules or access to a peridot camera service.
+(type vendor_hal_camerapostproc_xiaomi_hwservice)
+(neverallow domain vendor_hal_camerapostproc_xiaomi_hwservice (hwservice_manager (add)))

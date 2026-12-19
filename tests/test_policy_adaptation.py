@@ -42,3 +42,31 @@ class AdaptationTests(unittest.TestCase):
             output.write_text('{"status":"compile_failed"}')
         with patch("tools.policy_adaptation.compile_policy", side_effect=compiler):
             self.assertEqual(trial(self.base, self.donor, self.work, ("system",)), "compile_failed")
+
+    def test_isolated_camera_trial_blocks_other_usages_and_bindings(self):
+        from tools.policy_adaptation import CAMERA, camera_check, camera_trial
+        src = self.donor/"system/plat_sepolicy.cil"
+        allow = f"(allow hw {CAMERA} (hwservice_manager (find)))\n"
+        src.write_text(allow)
+        report = missing_types(self.base, self.donor)
+        self.assertEqual(camera_check(self.base, self.donor, report), "missing_hwservice_contexts")
+        vendor = self.base/"vendor/vendor_hwservice_contexts"
+        vendor.write_text("test u:object_r:hw:s0")
+        (self.donor/"system/plat_hwservice_contexts").write_text("test u:object_r:hw:s0")
+        self.assertEqual(camera_check(self.base, self.donor, report), "unbound_lookup")
+
+        def compiler(root, target, work, output):
+            patched = (root/"system/plat_sepolicy.cil").read_text()
+            self.assertTrue(patched.startswith(allow))
+            self.assertIn(f"(neverallow domain {CAMERA} (hwservice_manager (add)))", patched)
+            self.assertEqual(patched.count("(allow "), 1)
+            return {"status": "compiled"}
+
+        with patch("tools.policy_adaptation.compile_policy", side_effect=compiler), \
+             patch("tools.policy_adaptation.report_status"), patch("builtins.print"):
+            self.assertEqual(camera_trial(self.base, self.donor, self.work, report)["status"], "compiled")
+        self.assertEqual(src.read_text(), allow)
+        src.write_text(allow.replace("find", "add"))
+        self.assertEqual(camera_check(self.base, self.donor, report), "unexpected_camera_use")
+        vendor.write_text(f"test u:object_r:{CAMERA}:s0")
+        self.assertEqual(camera_check(self.base, self.donor, report), "existing_service_binding")

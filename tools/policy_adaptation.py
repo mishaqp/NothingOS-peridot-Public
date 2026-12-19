@@ -6,8 +6,9 @@ import json
 from pathlib import Path
 import re
 import tempfile
+import shutil
 
-from tools.policy_preflight import FRAMEWORK, compile_policy, select_inputs
+from tools.policy_preflight import FRAMEWORK, HARDWARE, compile_policy, report_status, select_inputs
 
 # These patterns cover flat, generated CIL. Only secilc can decide validity.
 IDENT = r"[A-Za-z_][A-Za-z0-9_]{0,127}"
@@ -61,6 +62,51 @@ def trial(base, donor, work, selection):
         return json.loads(output.read_text())["status"]
 
 
+CAMERA = "vendor_hal_camerapostproc_xiaomi_hwservice"
+CAMERA_FRAGMENT = Path(__file__).resolve().parents[1]/"policy/peridot_camera_compat.cil"
+
+
+def camera_check(base, donor, report):
+    if report["missing_av_types"] != 1 or report["first_missing"] != {CAMERA: []}:
+        return "unexpected_reference_set"
+    contexts = [p for root, parts in ((base, HARDWARE), (donor, FRAMEWORK))
+                for part in parts for p in (root/part).glob("*service_contexts")]
+    for required in (base/"vendor/vendor_hwservice_contexts", donor/"system/plat_hwservice_contexts"):
+        if required not in contexts or not required.stat().st_size:
+            return "missing_hwservice_contexts"
+    if any(CAMERA.encode() in p.read_bytes() for p in contexts):
+        return "existing_service_binding"
+    # Accept only references to a lookup of the unregistered service.
+    lookup = re.compile(r"\s*\(allow\s+" + IDENT + r"\s+" + CAMERA +
+                        r"\s+\(hwservice_manager\s+\(find\)\)\)\s*")
+    occurrences = 0
+    inputs, *_ = select_inputs(donor, base)
+    for path in inputs:
+        with path.open() as source:
+            for line in source:
+                if CAMERA in line:
+                    if path != donor/"system/plat_sepolicy.cil" or not lookup.fullmatch(line):
+                        return "unexpected_camera_use"
+                    occurrences += 1
+    return "unbound_lookup" if occurrences else "no_lookup"
+
+
+def camera_trial(base, donor, work, report):
+    """Compile the unchanged hybrid plus one registration-prohibited label in private scratch."""
+    condition = camera_check(base, donor, report)
+    if condition != "unbound_lookup":
+        return {"status": "blocked", "reason": condition}
+    with tempfile.TemporaryDirectory(dir=work) as temp:
+        root = Path(temp)
+        tree = root/"framework"
+        shutil.copytree(donor, tree)
+        with (tree/"system/plat_sepolicy.cil").open("ab") as dst:
+            dst.write(b"\n"+CAMERA_FRAGMENT.read_bytes())
+        result = compile_policy(tree, base, work, root/"diagnostic.json")
+        report_status(result, "camera")
+        return {"status": result["status"], "reason": condition, "context": result.get("context")}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("work", type=Path)
@@ -73,6 +119,8 @@ def main():
         raise ValueError("requires a passing control and a compiler rejection of the full hybrid")
     report = missing_types(base, donor)
     print("::notice title=Split policy references::" + json.dumps(report))
+    report["camera"] = camera_trial(base, donor, args.work, report)
+    print("::notice title=Camera adaptation::" + json.dumps(report["camera"]))
     trials = {}
     for count in (2, 1):
         for selection in itertools.combinations(FRAMEWORK, count):
