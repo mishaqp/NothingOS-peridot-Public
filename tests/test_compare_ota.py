@@ -78,3 +78,11 @@ class CompareTest(unittest.TestCase):
         for hashes in ([b"short"], [bytes(32), bytes(32)]):
             with self.assertRaises(ValueError):
                 parse(hashes)
+
+    def test_reject_ambiguous_size_and_dynamic_metadata(self):
+        size = integer(1, 4096)
+        for info, metadata in [(size + size, b""), (size, msg(15, b"") * 2)]:
+            manifest = msg(13, msg(1, b"system") + msg(7, info)) + metadata
+            header = struct.pack(">4sQQI", b"CrAU", 2, len(manifest), 0)
+            with self.assertRaisesRegex(ValueError, "ambiguous"):
+                payload_manifest(io.BytesIO(header + manifest))

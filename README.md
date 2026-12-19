@@ -3,7 +3,7 @@
 Experimental, community research for POCO F6 (peridot). **No flashable ROM exists.**
 
 ## Baseline
-- Donor: NothingOS 5.0 marble B006.7 (Android 17 claimed; unverified).
+- Donor: NothingOS 5.0 marble B006.7 (Android 17 claimed; runtime unverified).
 - Target reference: official crDroid 13.1 (Android 17) peridot, 2026-11-08, pinned SHA-256.
 - Preserve target-specific boot, vendor, firmware, modem and security partitions. No donor images are merged or distributed.
 
@@ -17,4 +17,4 @@ The report compares OTA metadata, payload partitions, sizes and hypothetical gro
 python3 -m unittest discover -s tests -v
 ```
 
-See [sources](docs/SOURCES.md) and [roadmap](docs/ROADMAP.md). No proprietary images or flash packages in this repository.
+See [stage 9 results](docs/STAGE_9.md), [sources](docs/SOURCES.md) and [roadmap](docs/ROADMAP.md). No proprietary images or flash packages in this repository.

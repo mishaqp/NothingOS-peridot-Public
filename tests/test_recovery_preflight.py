@@ -64,11 +64,18 @@ class RecoveryTests(unittest.TestCase):
         names = ("boot", "vendor_boot", "vendor", "odm", "vendor_dlkm", "modem",
                  "system", "system_ext", "product", "vbmeta")
         parts = {p: {"size": 128, "sha256": "a"*64} for p in names}
-        base = {"layout": {"partitions": parts}, "device": "peridot", "sdk": "37", "security_patch": "2026-11-01"}
+        group = {"name": "qti", "max_size": 1024,
+                 "partitions": ["system", "system_ext", "product", "vendor", "odm", "vendor_dlkm"]}
+        base = {"layout": {"partitions": parts, "groups": [group]}, "device": "peridot",
+                "sdk": "37", "security_patch": "2026-11-01", "sha256": "c"*64}
         candidate = deepcopy(base)
+        candidate["sha256"] = "d"*64
         new = candidate["layout"]["partitions"]
         new["system"]["sha256"] = "b"*64
+        candidate["layout"]["groups"][0]["partitions"].reverse()
         result = check_preservation(base, candidate)
+        self.assertEqual(result["candidate_sha256"], candidate["sha256"])
+        self.assertEqual(result["remaining_group_bytes"], {"qti": 256})
         self.assertIn("boot", result["matching_manifest_partitions"])
         self.assertEqual(result["requires_avb_review"], ["vbmeta"])
         self.assertFalse(result["flash_allowed"])
@@ -81,6 +88,15 @@ class RecoveryTests(unittest.TestCase):
             check_preservation(base, dict(candidate, security_patch="2026-09-01"))
         with self.assertRaisesRegex(ValueError, "missing or malformed"):
             check_preservation(base, dict(candidate, security_patch=None))
+        for size in (None, 0, 385):
+            new["system"]["size"] = size
+            with self.assertRaisesRegex(ValueError, "partition size|exceeds"):
+                check_preservation(base, candidate)
+        new["system"]["size"] = 128
+        for groups in ([], [dict(group, max_size=2048)], [dict(group, partitions=["system"])], [group, group]):
+            changed = dict(candidate, layout=dict(candidate["layout"], groups=groups))
+            with self.assertRaisesRegex(ValueError, "dynamic partition groups"):
+                check_preservation(base, changed)
         del new["vendor"]
         with self.assertRaisesRegex(ValueError, "partition set"):
             check_preservation(base, candidate)

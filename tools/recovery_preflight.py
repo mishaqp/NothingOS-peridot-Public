@@ -159,7 +159,7 @@ def plan(base,donor):
             "security_patch_review":{"base":base.get("security_patch"),"donor_system":donor_patch,
                                       "older_donor":bool(base.get("security_patch") and donor_patch and donor_patch<base["security_patch"])},
             "required_before_build":["Exact installed baseline, recovery version and accepted OTA signing keys",
-                                     "VINTF and SELinux compatibility (control compile not passed)",
+                                     "VINTF and enforcing SELinux compatibility for the actual candidate",
                                      "Native dependencies and hardware services",
                                      "Generate target-files, AVB chain and signed payload using correct peridot configuration",
                                      "Verify dynamic snapshot capacity, recovery acceptance and device boot"],
@@ -186,6 +186,8 @@ def check_preservation(base, candidate):
         expected, actual = original[part], proposed[part]
         if not actual.get("sha256") or not expected.get("sha256"):
             raise ValueError("missing partition digest for " + part)
+        if not isinstance(actual.get("size"), int) or actual["size"] <= 0:
+            raise ValueError("missing or empty candidate partition size for " + part)
         if part in CANDIDATES:
             continue
         if part in ("vbmeta", "vbmeta_system"):
@@ -195,7 +197,25 @@ def check_preservation(base, candidate):
         if expected["size"] != actual["size"] or expected["sha256"] != actual["sha256"]:
             raise ValueError("changed protected peridot partition: " + part)
         preserved.append(part)
-    return {"matching_manifest_partitions": preserved, "requires_avb_review": review,
+    # plan() models the unadapted donor sizes. Check the actual local OTA
+    # separately against the pinned peridot group membership and limits.
+    def groups(ota):
+        items = ota["layout"]["groups"]
+        result = {g["name"]: (g["max_size"], sorted(g["partitions"])) for g in items}
+        if len(result) != len(items):
+            raise ValueError("duplicate dynamic partition groups")
+        return result
+
+    reference = groups(base)
+    if not reference or groups(candidate) != reference:
+        raise ValueError("candidate dynamic partition groups differ from pinned OTA")
+    remaining = {}
+    for name, (limit, members) in reference.items():
+        remaining[name] = limit - sum(proposed[p]["size"] for p in members)
+        if remaining[name] < 0:
+            raise ValueError("candidate exceeds peridot group limit: " + name)
+    return {"candidate_sha256": candidate["sha256"], "remaining_group_bytes": remaining,
+            "matching_manifest_partitions": preserved, "requires_avb_review": review,
             "partition_bytes_verified": False, "flash_allowed": False}
 
 

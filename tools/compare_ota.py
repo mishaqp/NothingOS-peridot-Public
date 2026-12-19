@@ -80,15 +80,21 @@ def payload_manifest(stream):
         if label in partitions:
             raise ValueError("duplicate partition")
         info = one(part, 7, 2, b"")
+        sizes = values(info, 1, 0)
+        if len(sizes) > 1:
+            raise ValueError("ambiguous new partition size")
         hashes = values(info, 2, 2)
         if len(hashes) > 1 or (hashes and len(hashes[0]) != 32):
             raise ValueError("invalid new partition SHA-256")
-        partitions[label] = {"size": one(info, 1, 0), "has_old_info": bool(values(part, 6, 2)),
+        partitions[label] = {"size": sizes[0] if sizes else None, "has_old_info": bool(values(part, 6, 2)),
                              "sha256": hashes[0].hex() if hashes else None}
     if not partitions:
         raise ValueError("no partitions in manifest")
     groups = []
-    for group in values(one(data, 15, 2, b""), 1, 2):
+    dynamic = values(data, 15, 2)
+    if len(dynamic) > 1:
+        raise ValueError("ambiguous dynamic partition metadata")
+    for group in values(dynamic[0] if dynamic else b"", 1, 2):
         groups.append({"name": name(one(group, 1, 2, b"")), "max_size": one(group, 2, 0),
                        "partitions": [name(p) for p in values(group, 3, 2)]})
     return {"partitions": partitions, "groups": groups,
