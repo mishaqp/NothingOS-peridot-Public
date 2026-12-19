@@ -245,14 +245,18 @@ def avb(payload, work):
 
 
 def audit(archive, work):
-    report = {"scope": "pinned_peridot_control_only", "ota_spki_sha256": None,
+    payload = work / "payload.bin"
+    unpack_zip(archive, payload)
+    return inspect_signatures(archive, work, payload, "pinned_peridot_control_only")
+
+
+def inspect_signatures(archive, work, payload, scope):
+    report = {"scope": scope, "ota_spki_sha256": None,
               "whole_file_verified": False, "payload_metadata_verified": False,
               "payload_verified": False, "avb": {"avbtool_verified": False},
               "orangefox_trust_verified": False, "bootloader_trust_verified": False,
               "device_rollback_compatibility_verified": False, "flash_allowed": False,
               "errors": []}
-    payload = work / "payload.bin"
-    unpack_zip(archive, payload)  # Enforces the pinned SHA before any signature inspection.
     try:
         report["ota_spki_sha256"] = ota_key(archive, work)
     except ERRORS:
@@ -285,6 +289,8 @@ def main():
             report = audit(args.archive, Path(tmp))
     except ERRORS:
         report = {"self_consistent": False, "flash_allowed": False, "errors": ["input_or_workspace"]}
+    from tools.candidate_trust import blockers
+    report["candidate_blockers"] = blockers(report)
     print("::notice title=Control OTA signature audit::" + json.dumps(report, separators=(",", ":")))
     return 0 if report["self_consistent"] else 1
 

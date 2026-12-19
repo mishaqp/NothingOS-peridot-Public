@@ -12,8 +12,10 @@ import subprocess
 import zipfile
 
 # Third-party identification only. See docs/KYNE_AUDIT.md for provenance and scope.
-SIZE = 56565915
-SHA256 = "f0f04589b68fe096b6ff1fb522bc1b3598d1cb15d3692615b5e9607de30e62b0"
+PINS = {
+    "7": (56565915, "f0f04589b68fe096b6ff1fb522bc1b3598d1cb15d3692615b5e9607de30e62b0"),
+    "9": (58402138, "79836e10a864492f1762b68ef8ec8bd3b32112d587176d2f33f51c0d676be8ab"),
+}
 MIB = 1024**2
 MOUNTS = {"/data", "/metadata", "/system", "/system_ext", "/product", "/vendor",
           "/odm", "/system_dlkm", "/vendor_dlkm", "/super", "/recovery", "/boot",
@@ -249,7 +251,12 @@ def summarize(image):
 
 def audit(path):
     with path.open("rb") as source:
-        if path.stat().st_size != SIZE or hashlib.file_digest(source, "sha256").hexdigest() != SHA256:
+        size = path.stat().st_size
+        if size not in {pin[0] for pin in PINS.values()}:
+            raise ValueError("OrangeFox archive does not match the reviewed pin")
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+        version = next((v for v, pin in PINS.items() if pin == (size, digest)), None)
+        if version is None:
             raise ValueError("OrangeFox archive does not match the reviewed pin")
         with zipfile.ZipFile(source) as archive:
             names = archive.namelist()
@@ -259,7 +266,7 @@ def audit(path):
             if info.flag_bits & 1 or not 0 < info.file_size <= 128*MIB:
                 raise ValueError("invalid recovery entry")
             report = summarize(archive.read(info))
-    return {"archive": {"version": "R12.0_7_crypto-peridot", "sha256": SHA256,
+    return {"archive": {"version": f"R12.0_{version}_crypto-peridot", "sha256": digest,
                         "third_party_pin": True}, **report}
 
 

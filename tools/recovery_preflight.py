@@ -314,7 +314,10 @@ def main():
         p["control_verified_partitions"] = verified["verified_protected_partitions"]
         print("::notice title=Verified peridot control partitions::"+json.dumps(p["control_verified_partitions"]))
     if o.candidate:
-        p["preservation"] = verify_candidate(o.candidate, b, inspect_ota(o.candidate, o.candidate_sha256))
+        from tools.candidate_trust import verify_ota_signatures
+        candidate = inspect_ota(o.candidate, o.candidate_sha256)
+        p["preservation"] = verify_candidate(o.candidate, b, candidate)
+        p["candidate_signatures"] = verify_ota_signatures(o.candidate, candidate["payload_size"])
     o.out.mkdir(parents=True,exist_ok=True)
     (o.out/"base-recovery-ota.json").write_text(json.dumps(b,indent=2)+"\n")
     (o.out/"recovery-partition-plan.json").write_text(json.dumps(p,indent=2)+"\n")

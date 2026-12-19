@@ -82,8 +82,10 @@ class RecoveryInspectionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "pin"):
                 fox.audit(path)
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
-            with patch.object(fox, "SIZE", path.stat().st_size), patch.object(fox, "SHA256", digest):
-                self.assertEqual(fox.audit(path)["image"]["boot"]["version"], 4)
+            with patch.dict(fox.PINS, {"9": (path.stat().st_size, digest)}):
+                result = fox.audit(path)
+                self.assertEqual(result["image"]["boot"]["version"], 4)
+                self.assertEqual(result["archive"]["version"], "R12.0_9_crypto-peridot")
                 path.write_bytes(b"X" * path.stat().st_size)
                 with self.assertRaisesRegex(ValueError, "pin"):
                     fox.audit(path)
