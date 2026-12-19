@@ -143,7 +143,11 @@ def select_inputs(framework, target):
 
 def diagnostic_context(diagnostic, paths):
     """Expose only known compiler phases, input indexes and CIL statement kinds."""
-    phases = ("failed to build ast", "failed to resolve ast", "failed to compile",
+    phases = ("problems processing genfscon rules", "problems processing filecon rules",
+              "problems processing portcon rules", "problems processing nodecon rules",
+              "problems processing fsuse rules", "failed post db handling", "post process failed",
+              "failed to verify cil database", "failed to process deny rules", "conflicting type rules",
+              "conflicting name type transition rules", "failed to build ast", "failed to resolve ast", "failed to compile",
               "failed to parse", "invalid syntax", "invalid token", "invalid argument",
               "failed to generate", "failed to create", "failed to load", "failed to open",
               "failed to read", "failed to write", "unsupported", "policy version",
@@ -182,7 +186,7 @@ def compile_policy(framework,target,work,output):
         with tempfile.TemporaryDirectory(dir=work) as d:
             compiled=Path(d)/"compiled"
             # Neverallow checks stay enabled; stricter than init's runtime invocation.
-            args=["secilc","-m","-M","true","-G","-c","30","-o",str(compiled),"-f","/dev/null"]
+            args=["secilc","-v","-m","-M","true","-G","-c","30","-o",str(compiled),"-f","/dev/null"]
             try:
                 p=subprocess.run(args+[str(x) for x in paths],stdout=subprocess.PIPE,
                                  stderr=subprocess.STDOUT,timeout=240)

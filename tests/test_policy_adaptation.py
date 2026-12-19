@@ -70,3 +70,21 @@ class AdaptationTests(unittest.TestCase):
         self.assertEqual(camera_check(self.base, self.donor, report), "unexpected_camera_use")
         vendor.write_text(f"test u:object_r:{CAMERA}:s0")
         self.assertEqual(camera_check(self.base, self.donor, report), "existing_service_binding")
+
+    def test_keep_device_labels_only_on_exact_collision(self):
+        from tools.genfs_adaptation import reconcile
+
+        def rule(path, label):
+            return f'(genfscon sysfs "{path}" (u object_r {label} ((s0) (s0))))\n'
+
+        target = self.base/"vendor/vendor_sepolicy.cil"
+        original = rule("/devices/cam", "peridot") + rule("/", "base") + rule("/other", "same")
+        target.write_text(original)
+        framework = self.donor/"system/plat_sepolicy.cil"
+        keep = (rule("/devices/cam0", "donor") + rule("/", "donor") + rule("/other", "same")
+                + "(neverallow a b (file (read)))\n")
+        framework.write_text(rule("/devices/cam", "marble") + keep)
+        self.assertEqual(reconcile(self.donor, self.base), {"sysfs": 1})
+        self.assertEqual(framework.read_text(), "\n"+keep)
+        self.assertEqual(target.read_text(), original)
+        self.assertEqual(reconcile(self.donor, self.base), {})

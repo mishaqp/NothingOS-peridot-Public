@@ -8,6 +8,7 @@ import re
 import tempfile
 import shutil
 
+from tools.genfs_adaptation import reconcile
 from tools.policy_preflight import FRAMEWORK, HARDWARE, compile_policy, report_status, select_inputs
 
 # These patterns cover flat, generated CIL. Only secilc can decide validity.
@@ -104,7 +105,15 @@ def camera_trial(base, donor, work, report):
             dst.write(b"\n"+CAMERA_FRAGMENT.read_bytes())
         result = compile_policy(tree, base, work, root/"diagnostic.json")
         report_status(result, "camera")
-        return {"status": result["status"], "reason": condition, "context": result.get("context")}
+        summary = {"status": result["status"], "reason": condition, "context": result.get("context")}
+        if "problems processing genfscon rules" in result.get("context", {}).get("phases", []):
+            counts = reconcile(tree, base)
+            summary["device_label_conflicts"] = counts
+            if counts:
+                adapted = compile_policy(tree, base, work, root/"with_device_labels.json")
+                report_status(adapted, "with peridot genfs labels")
+                summary["with_device_labels"] = adapted["status"]
+        return summary
 
 
 def main():
