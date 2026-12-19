@@ -1,0 +1,61 @@
+name: Native runtime dependency preflight
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/native-preflight.yml'
+permissions:
+  contents: read
+concurrency:
+  group: native-preflight
+  cancel-in-progress: false
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      LC_ALL: C
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tests -v
+      - name: Install trusted host readers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends e2fsprogs erofs-utils binutils
+          mkdir -p "$RUNNER_TEMP/native-work" output
+      - name: Download pinned peridot baseline
+        run: |
+          test "$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')" -ge 9000000
+          python3 -m tools.resumable_download 'https://downloads.sourceforge.net/project/crdroid/peridot/13.x/crDroidAndroid-17.0-20261108-peridot-v13.1.zip' "$RUNNER_TEMP/native-work/base.zip" --size 2795536103 --sha256 ca30b3021a3da688c6277eb07460a2a04d4dbf04aa4eb29661a49572c3e2e071
+      - name: Read verified original framework and hardware service ELF dependencies
+        run: |
+          w="$RUNNER_TEMP/native-work"
+          python3 -m tools.native_preflight base "$w/base.zip" --work "$w" --output output/base-native.json
+      - name: Download pinned Nothing OS donor
+        run: |
+          test "$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')" -ge 14000000
+          python3 -m tools.resumable_download 'https://pixeldrain.com/api/file/KeCM4bb6' "$RUNNER_TEMP/native-work/donor.zip" --size 5496190664 --sha256 25a6f438022f19ea14f62e1c07c6c30ddea65ca410d102c5db19a08c8c5e75d8
+      - name: Read Nothing OS framework service ELF dependencies
+        run: |
+          w="$RUNNER_TEMP/native-work"
+          python3 -m tools.native_preflight donor "$w/donor.zip" --work "$w" --output output/donor-native.json
+      - name: Identify missing library names relative to the original peridot
+        run: |
+          python3 -m tools.native_preflight compare output/donor-native.json --base output/base-native.json --output output/native-adaptation.json
+      - name: Publish derived metadata only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-adaptation-metadata
+          path: |
+            output/base-native.json
+            output/donor-native.json
+            output/native-adaptation.json
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Delete all temporary ROM files and executables
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/native-work"
