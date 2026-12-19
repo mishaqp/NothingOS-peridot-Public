@@ -1,0 +1,58 @@
+import base64
+import hashlib
+import struct
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from tools.compare_ota import digest
+from tools.recovery_preflight import META, PROPS, inspect_ota, plan, entry_offset
+from test_compare_ota import msg, integer
+
+def fixture(path, bad_hash=False, bad_offset=False, device="peridot"):
+    # Synthetic metadata-only payload, not a real install package or signature.
+    names=("system","product","system_ext","vendor")
+    manifest=b"".join(msg(13,msg(1,n.encode())+msg(7,integer(1,100))) for n in names)
+    manifest+=msg(15,msg(1,msg(1,b"main")+integer(2,1000)+b"".join(msg(3,n.encode()) for n in names)))
+    header=struct.pack(">4sQQI",b"CrAU",2,len(manifest),1)+manifest
+    payload=header+b"x"
+    def h(b): return base64.b64encode(hashlib.sha256(b).digest()).decode()
+    properties=f"FILE_SIZE={len(payload)}\nFILE_HASH={h(payload) if not bad_hash else h(b'wrong')}\nMETADATA_SIZE={len(header)}\nMETADATA_HASH={h(header)}\n"
+    def write(meta):
+        with zipfile.ZipFile(path,"w") as z:
+            z.writestr("payload.bin",payload)
+            z.writestr(PROPS,properties)
+            z.writestr(META,meta)
+    def meta(items):
+        t=",".join(f"{n}:{o:010d}:{s:010d}" for n,o,s in items)
+        return f"ota-type=AB\npre-device={device}\npost-sdk-level=37\npost-security-patch-level=2026-11-01\nota-property-files={t}\n"
+    keys=("payload.bin",PROPS,"metadata","payload_metadata.bin")
+    write(meta([(n,0,0) for n in keys]))
+    with zipfile.ZipFile(path) as z, path.open("rb") as f:
+        rows=[(label,entry_offset(f,z.getinfo(name)),z.getinfo(name).file_size) for label,name in zip(keys[:3],("payload.bin",PROPS,META))]
+        rows.append(("payload_metadata.bin",rows[0][1]+int(bad_offset),len(payload)))
+    write(meta(rows))
+
+class RecoveryTests(unittest.TestCase):
+    def test_hash_and_offsets(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"synthetic.zip"
+            fixture(path)
+            b=inspect_ota(path,digest(path))
+            self.assertTrue(b["payload_hash_checked"])
+            self.assertFalse(b["signature_cryptographically_verified"])
+            donor={"inspected":{n:{"format":"erofs","size":200,"sha256":"0"*64,
+                                   "properties":{"ro.build.version.security_patch":"2026-09-01"}}
+                               for n in ("system","product","system_ext")}}
+            p=plan(b,donor)
+            self.assertEqual(p["groups"][0]["remaining_bytes"],300)
+            self.assertEqual(p["partition_plan"]["vendor"]["planned_bytes"],100)
+            self.assertTrue(p["security_patch_review"]["older_donor"])
+            self.assertFalse(p["flash_allowed"])
+    def test_reject_bad_hash_offset_device(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"synthetic.zip"
+            for kw,err in [({"bad_hash":True},"hash mismatch"),({"bad_offset":True},"offset mismatch"),({"device":"marble"},"not a peridot")]:
+                fixture(path,**kw)
+                with self.assertRaisesRegex(ValueError,err):
+                    inspect_ota(path,digest(path))
