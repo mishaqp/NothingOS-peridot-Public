@@ -35,7 +35,7 @@ class ApexTests(unittest.TestCase):
 
     @patch("tools.apex_review.Reader")
     def test_missing_packages_stay_unconfirmed(self, reader):
-        reader.return_value.list.return_value = ["com.android.unrelated.apex"]
+        reader.return_value.list.return_value = ["unrelated.txt"]
         result = inspect("system", None)
-        self.assertIn("libicu.so", result["unconfirmed"])
-        self.assertFalse(result["flash_allowed"])
+        self.assertEqual(result["providers"], {})
+        self.assertEqual(result["packages_seen"], 0)

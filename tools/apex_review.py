@@ -13,13 +13,8 @@ from tools.native_preflight import readelf
 from tools.policy_preflight import read_policy
 from tools.super_research import extract, merge, read_lp, select
 
-MODULES = {
-    "art": ("libnativeloader.so", "libsigchain.so"),
-    "i18n": ("libicu.so",),
-    "os.statsd": ("libstatspull.so", "libstatssocket.so"),
-    "resolv": ("libnetd_resolv.so",),
-    "tethering": ("libnetd_updatable.so",),
-}
+LIBRARIES = {"libnativeloader.so", "libsigchain.so", "libicu.so", "libstatspull.so",
+             "libstatssocket.so", "libnetd_resolv.so", "libnetd_updatable.so"}
 MAX_BYTES = 512 * 1024**2
 
 
@@ -52,29 +47,37 @@ def provider(reader, lib, work):
         return "matching_elf" if soname == [lib] else "soname_mismatch"
 
 
-def inspect(system, work):
-    reader = Reader(system)
+def inspect(image, work, part="system"):
+    reader = Reader(image)
     reports = {}
-    for root in ("/system/apex", "/apex"):
+    seen = set()
+    unreadable = []
+    for root in ("/"+part+"/apex", "/apex"):
         for package in reader.list(root) or []:
-            match = re.fullmatch(r"com\.(?:android|google)\.(.+)\.(c?apex)", package)
-            if not match or match[1] not in MODULES or package in reports:
+            if not package.endswith((".apex", ".capex")) or package in seen:
                 continue
+            seen.add(package)
             with tempfile.TemporaryDirectory(dir=work) as temp:
                 directory = Path(temp)
                 archive = directory/"package"
-                read_policy(reader, root+"/"+package, archive, MAX_BYTES)
-                if match[2] == "capex":
-                    member(archive, "original_apex", directory/"original")
-                    archive = directory/"original"
-                payload = directory/"payload"
-                member(archive, "apex_payload.img", payload)
-                inner = Reader(payload)
-                reports[package] = {lib: provider(inner, lib, directory) for lib in MODULES[match[1]]}
-    return {"providers": reports, "unconfirmed": sorted(
-        lib for libs in MODULES.values() for lib in libs
-        if not any(r.get(lib) == "matching_elf" for r in reports.values())),
-        "linker_visibility_verified": False, "flash_allowed": False}
+                try:
+                    read_policy(reader, root+"/"+package, archive, MAX_BYTES)
+                    if package.endswith(".capex"):
+                        member(archive, "original_apex", directory/"original")
+                        archive = directory/"original"
+                    payload = directory/"payload"
+                    member(archive, "apex_payload.img", payload)
+                    inner = Reader(payload)
+                    listing = inner.list("/lib64")
+                    if listing is None:
+                        unreadable.append(package)
+                        continue
+                    found = sorted(LIBRARIES.intersection(listing))
+                    if found:
+                        reports[package] = {lib: provider(inner, lib, directory) for lib in found}
+                except (ValueError, zipfile.BadZipFile, subprocess.TimeoutExpired):
+                    unreadable.append(package)
+    return {"providers": reports, "packages_seen": len(seen), "no_lib64_listing": unreadable}
 
 
 def main(archive):
@@ -82,15 +85,23 @@ def main(archive):
         work = Path(temp)
         raw = work/"super.raw"
         merge(archive, raw)
+        confirmed = set()
         with raw.open("rb") as src:
             parts = read_lp(src, raw.stat().st_size)["partitions"]
-            system = work/"system.img"
-            with system.open("xb") as dst:
-                extract(src, parts[select(parts, "system")]["extents"], dst)
-        result = inspect(system, work)
-        print("::notice title=APEX providers::" + json.dumps(result))
-        if not result["providers"]:
-            raise ValueError("no selected APEX packages inspected")
+            for part in ("system", "system_ext", "product"):
+                image = work/(part+".img")
+                with image.open("xb") as dst:
+                    extract(src, parts[select(parts, part)]["extents"], dst)
+                result = inspect(image, work, part)
+                image.unlink()
+                print(f"::notice title=APEX {part}::" + json.dumps(result))
+                for libs in result["providers"].values():
+                    confirmed.update(lib for lib, state in libs.items() if state == "matching_elf")
+        summary = {"unconfirmed": sorted(LIBRARIES - confirmed),
+                   "linker_visibility_verified": False, "flash_allowed": False}
+        print("::notice title=APEX review::" + json.dumps(summary))
+        if not confirmed:
+            raise ValueError("no selected APEX providers confirmed")
 
 
 if __name__ == "__main__":

@@ -28,9 +28,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/native-work" output
       - name: Download pinned Nothing OS donor
         run: |
-          test "$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')" -ge 21000000
+          test "$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')" -ge 22000000
           python3 -m tools.resumable_download 'https://pixeldrain.com/api/file/KeCM4bb6' "$RUNNER_TEMP/native-work/donor.zip" --size 5496190664 --sha256 25a6f438022f19ea14f62e1c07c6c30ddea65ca410d102c5db19a08c8c5e75d8
-      - name: Verify provider class, machine and SONAME
+      - name: Verify ELF providers in all framework APEX packages
         run: python3 -m tools.apex_review "$RUNNER_TEMP/native-work/donor.zip"
       - name: Remove temporary archive
         if: always()
