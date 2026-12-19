@@ -1,0 +1,184 @@
+"""Verify a pinned A/B OTA container and derive a NON-FLASHABLE peridot partition plan."""
+import argparse
+import base64
+import hashlib
+import json
+import re
+import struct
+import zipfile
+from pathlib import Path, PurePosixPath
+from tools.compare_ota import payload_manifest, LIMIT, digest
+from tools.payload_extract import BASE_SHA
+
+CANDIDATES = ("system","product","system_ext")
+DONOR_REPORT_SHA = "c842f4dd044fb78d6c04e26e84fdbde007f46a17a94e358076ec4ed4f3965bca"
+META = "META-INF/com/android/metadata"
+PROPS = "payload_properties.txt"
+
+def kv(archive,name):
+    with archive.open(name) as stream:
+        raw = stream.read(65537)
+    if len(raw)>65536:
+        raise ValueError("metadata exceeds limit")
+    result={}
+    for line in raw.decode("utf-8").splitlines():
+        if not line.strip():
+            continue
+        key,sep,value=line.partition("=")
+        if not sep or not key or key in result:
+            raise ValueError("malformed or duplicate metadata key")
+        result[key]=value.strip()
+    return result
+
+def entry_offset(raw,info):
+    raw.seek(info.header_offset)
+    header=raw.read(30)
+    if len(header)!=30:
+        raise ValueError("truncated ZIP header")
+    sig,_,flags,method,_,_,_,_,_,name_size,extra_size=struct.unpack("<I5H3I2H",header)
+    if sig!=0x04034b50 or method!=zipfile.ZIP_STORED or info.compress_type!=zipfile.ZIP_STORED or flags&1:
+        raise ValueError("streamed entry is not plain stored ZIP data")
+    return info.header_offset+30+name_size+extra_size
+
+def check_stream_table(raw,archive,table,metadata_span):
+    # AOSP uses basename tokens for stored entries and a virtual header token.
+    entries={}
+    for info in archive.infolist():
+        label=PurePosixPath(info.filename).name
+        entries.setdefault(label,[]).append(info)
+    seen=set()
+    for item in table.split(","):
+        token,offset,size=item.split(":")
+        if token in seen or not offset.isdecimal() or not size.isdecimal():
+            raise ValueError("bad streaming offset token")
+        seen.add(token)
+        if token=="payload_metadata.bin":
+            expected=metadata_span
+        else:
+            matches=entries.get(token,[])
+            if len(matches)!=1:
+                raise ValueError("ambiguous streaming ZIP entry")
+            entry=matches[0]
+            expected=(entry_offset(raw,entry),entry.file_size)
+        if (int(offset),int(size))!=expected:
+            raise ValueError("streaming offset mismatch for "+token)
+    if not {"payload.bin",PROPS,"metadata"}<=seen:
+        raise ValueError("streaming table missing required entries")
+    return sorted(seen)
+
+def inspect_ota(path,expected_sha):
+    if digest(path)!=expected_sha:
+        raise ValueError("base archive SHA mismatch")
+    with zipfile.ZipFile(path) as archive, open(path,"rb") as raw:
+        names=archive.namelist()
+        if len(names)!=len(set(names)):
+            raise ValueError("duplicate archive paths")
+        meta,props=kv(archive,META),kv(archive,PROPS)
+        if meta.get("ota-type")!="AB" or "peridot" not in re.split(r"[,| ]+",meta.get("pre-device","")):
+            raise ValueError("not a peridot A/B OTA")
+        info=archive.getinfo("payload.bin")
+        offset=entry_offset(raw,info)
+        with archive.open(info) as s:
+            header=s.read(24)
+            if len(header)!=24:
+                raise ValueError("short payload")
+            magic,major,manifest_bytes,signature_bytes=struct.unpack(">4sQQI",header)
+            if magic!=b"CrAU" or major!=2 or not 0<manifest_bytes<=LIMIT or signature_bytes>LIMIT:
+                raise ValueError("unsupported payload header")
+            manifest=s.read(manifest_bytes)
+            if len(manifest)!=manifest_bytes or not signature_bytes:
+                raise ValueError("missing metadata or metadata signature")
+            metadata_size=len(header)+len(manifest)
+            if metadata_size+signature_bytes>info.file_size:
+                raise ValueError("metadata outside payload")
+            metadata_hash=hashlib.sha256(header+manifest).digest()
+            full_hash=hashlib.sha256(header+manifest)
+            total=metadata_size
+            for chunk in iter(lambda:s.read(1024*1024),b""):
+                full_hash.update(chunk)
+                total+=len(chunk)
+        actual={"METADATA_SIZE":str(metadata_size),"FILE_SIZE":str(total),
+                "METADATA_HASH":base64.b64encode(metadata_hash).decode(),
+                "FILE_HASH":base64.b64encode(full_hash.digest()).decode()}
+        if total!=info.file_size or any(props.get(k)!=v for k,v in actual.items()):
+            raise ValueError("payload property size or hash mismatch")
+        with archive.open(info) as s:
+            layout=payload_manifest(s)
+        if layout["minor_version"]!=0 or layout["partial_update"] or any(p["has_old_info"] for p in layout["partitions"].values()):
+            raise ValueError("not a full standalone payload")
+        tables={}
+        for key in ("ota-streaming-property-files","ota-property-files"):
+            if key in meta:
+                tables[key]=check_stream_table(raw,archive,meta[key],(offset,metadata_size+signature_bytes))
+        if not tables or "payload_metadata.bin" not in tables.get("ota-property-files",[]):
+            raise ValueError("missing A/B property files table")
+        return {"sha256":expected_sha,"device":meta["pre-device"],"ota_type":meta["ota-type"],
+                "sdk":meta.get("post-sdk-level"),"security_patch":meta.get("post-security-patch-level"),
+                "build":meta.get("post-build"),"payload_size":total,"metadata_size":metadata_size,
+                "metadata_signature_bytes":signature_bytes,"payload_hash_checked":True,
+                "metadata_hash_checked":True,"streaming_offsets_checked":tables,
+                "layout":layout,"signature_cryptographically_verified":False}
+
+def plan(base,donor):
+    layout=base["layout"]
+    parts=layout["partitions"]
+    sources={}
+    for part,item in parts.items():
+        size=item["size"]
+        if not isinstance(size,int) or size<0:
+            raise ValueError("missing partition size")
+        row={"base_bytes":size,"planned_bytes":size,"source":"verified peridot base"}
+        if part in CANDIDATES:
+            d=donor["inspected"][part]
+            if d["format"]!="erofs" or not isinstance(d["size"],int) or d["size"]<=0:
+                raise ValueError("invalid donor partition metadata")
+            row.update(planned_bytes=d["size"],source="donor candidate; requires adaptation",
+                       donor_original_sha256=d["sha256"])
+        sources[part]=row
+    if not set(CANDIDATES)<=set(sources):
+        raise ValueError("missing framework candidates in base")
+    groups=[]
+    seen=set()
+    for g in layout["groups"]:
+        members=g["partitions"]
+        if len(set(members))!=len(members) or seen.intersection(members) or not set(members)<=set(sources):
+            raise ValueError("invalid dynamic partition group members")
+        seen.update(members)
+        limit=g["max_size"]
+        if not isinstance(limit,int) or limit<=0:
+            raise ValueError("missing group size")
+        total=sum(sources[p]["planned_bytes"] for p in members)
+        groups.append({"name":g["name"],"max_bytes":limit,"candidate_bytes":total,"remaining_bytes":limit-total,
+                       "capacity_only":total<=limit})
+    if not set(CANDIDATES)<=seen:
+        raise ValueError("framework candidates outside declared dynamic groups")
+    donor_patch=donor["inspected"]["system"]["properties"].get("ro.build.version.security_patch")
+    return {"status":"HOLD — NOT FLASHABLE","target":"peridot","intended_installer":"full A/B OTA ZIP for compatible OrangeFox recovery",
+            "partition_plan":sources,"groups":groups,
+            "security_patch_review":{"base":base.get("security_patch"),"donor_system":donor_patch,
+                                      "older_donor":bool(base.get("security_patch") and donor_patch and donor_patch<base["security_patch"])},
+            "required_before_build":["Exact installed baseline, recovery version and accepted OTA signing keys",
+                                     "VINTF and SELinux compatibility (control compile not passed)",
+                                     "Native dependencies and hardware services",
+                                     "Generate target-files, AVB chain and signed payload using correct peridot configuration",
+                                     "Verify dynamic snapshot capacity, recovery acceptance and device boot"],
+            "flash_allowed":False,"no_generated_payload":True}
+
+def main():
+    a=argparse.ArgumentParser(description=__doc__)
+    a.add_argument("base",type=Path)
+    a.add_argument("donor_report",type=Path)
+    a.add_argument("--out",required=True,type=Path)
+    o=a.parse_args()
+    if digest(o.donor_report)!=DONOR_REPORT_SHA:
+        raise ValueError("donor report SHA mismatch")
+    b=inspect_ota(o.base,BASE_SHA)
+    p=plan(b,json.loads(o.donor_report.read_text()))
+    o.out.mkdir(parents=True,exist_ok=True)
+    (o.out/"base-recovery-ota.json").write_text(json.dumps(b,indent=2)+"\n")
+    (o.out/"recovery-partition-plan.json").write_text(json.dumps(p,indent=2)+"\n")
+    print("Verified original peridot OTA hashes and streaming offsets; candidate groups:",p["groups"])
+    print("Flash allowed: false")
+
+if __name__=="__main__":
+    main()
