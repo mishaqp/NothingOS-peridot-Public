@@ -319,8 +319,7 @@ def audit(path, ota_spki=None, expected_version=None):
             if info.flag_bits & 1 or not 0 < info.file_size <= 128*MIB:
                 raise ValueError("invalid recovery entry")
             report = summarize(archive.read(info))
-    variant = "_crypto" if version in ("7", "9") else ""
-    label = f"R12.0_{version}{variant}-peridot"
+    label = f"R12.0_{version}_crypto-peridot"
     return {"archive": {"version": label, "sha256": digest, "bytes": size,
                         "third_party_pin": True}, "review": review(report, ota_spki), **report}
 
@@ -338,8 +337,8 @@ def main():
             json.dump(report, handle, indent=2)
             handle.write("\n")
     for key, section in report.items():
-        # Bound annotation size. No source text, certificate bytes or extracted paths.
-        groups = section if isinstance(section, list) else [section]
+        # GitHub keeps ten annotations per step. Group rows when they fit one notice.
+        groups = section if isinstance(section, list) and len(json.dumps(section)) > 5000 else [section]
         for row in groups:
             print(f"::notice title=OrangeFox {key}::" + json.dumps(row)[:5000])
 

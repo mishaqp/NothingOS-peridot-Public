@@ -112,7 +112,7 @@ class RecoveryInspectionTests(unittest.TestCase):
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
             with patch.dict(fox.PINS, {"10": (path.stat().st_size, digest)}):
                 result = fox.audit(path, expected_version="10")
-                self.assertEqual(result["archive"]["version"], "R12.0_10-peridot")
+                self.assertEqual(result["archive"]["version"], "R12.0_10_crypto-peridot")
                 self.assertEqual(result["synthetic_password"]["v4_message_elf_sha256"], [])
                 with self.assertRaisesRegex(ValueError, "pin"):
                     fox.audit(path, expected_version="9")

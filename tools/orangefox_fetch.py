@@ -64,6 +64,8 @@ def release_urls(row, version):
     for key in ("date", "size"):
         if re.fullmatch("[0-9]{1,13}", str(row.get(key))):
             info[key] = int(row[key])
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:[ T][0-9:.+Z-]{8,30})?", str(row.get("date"))):
+        info["date"] = row["date"][:10]
     if "changelog" in row:
         note = json.dumps(row["changelog"]).lower()
         info["mentions_synthetic_password_v4"] = bool(re.search(r"(?:synthetic password|spblob) v4\b", note))

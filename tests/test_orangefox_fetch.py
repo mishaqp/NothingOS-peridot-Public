@@ -44,7 +44,8 @@ class FetchTests(unittest.TestCase):
     def test_release_ten_uses_only_pinned_api_entry_and_sanitized_metadata(self):
         device = [{"_id": "0"*24, "codename": "peridot"}]
         mirror = "https://dl.orangefox.download/file?sensitive"
-        row = {"_id": fetcher.RELEASE_IDS["10"], "filename": "OrangeFox-R12.0_10-peridot.zip",
+        row = {"_id": fetcher.RELEASE_IDS["10"], "filename": "OrangeFox-R12.0_10_crypto-peridot.zip",
+               "date": "2026-12-15T00:00:00.000Z",
                "size": 58236931, "mirrors": {"one": mirror}, "url": "https://orangefox.download/info",
                "changelog": "Synthetic password v4 https://orangefox.download/untrusted"}
         wrong = dict(row, _id="f"*24, url="https://orangefox.download/wrong")
@@ -54,6 +55,7 @@ class FetchTests(unittest.TestCase):
         self.assertEqual([url for origin, url in sources], [mirror, row["url"]])
         self.assertNotIn("sensitive", log.getvalue())
         self.assertNotIn("https:", log.getvalue())
+        self.assertIn('"date": "2026-12-15"', log.getvalue())
         self.assertIn('"mentions_synthetic_password_v4": true', log.getvalue())
 
     def test_exact_size_is_required_even_when_digest_matches(self):
