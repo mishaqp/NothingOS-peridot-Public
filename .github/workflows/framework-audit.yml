@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [research/peridot-policy]
-    paths: ['.github/workflows/framework-audit.yml', 'tools/framework_audit.py']
+    paths: ['.github/workflows/framework-audit.yml', 'tools/framework_audit.py', 'tools/privapp_audit.py', 'tools/init_audit.py', 'tools/device_config.py', 'tools/dex_references.py']
 permissions:
   contents: read
 jobs:

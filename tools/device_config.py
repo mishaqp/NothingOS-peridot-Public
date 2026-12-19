@@ -38,7 +38,7 @@ def plan(base, donor):
     proposals = {}
     for library in (NFC, LPA):
         references = {p: d["libraries"][library] for p, d in mixed.items() if library in d["libraries"]}
-        if len(set(references.values())) != 1:
+        if None in references.values() or len(set(references.values())) != 1:
             proposals[library] = {"status": "missing_or_ambiguous_declaration"}
             continue
         path = next(iter(references.values()))
@@ -50,11 +50,13 @@ def plan(base, donor):
         record = {"declarations": sorted(references), "path": path}
         if path in observed:
             record["status"] = "file_listed"
-        elif not any(d["libraries"].get(library) == path for d in base.values()):
+        elif {d["libraries"][library] for d in base.values() if library in d["libraries"]} != {path}:
             record["status"] = "no_matching_control_declaration"
         elif "framework/"+jar not in base[owner]["archives"]:
             record["status"] = "no_parsed_control_provider"
-        elif base[owner]["archives"]["framework/"+jar].get("dex", 0) <= 0:
+        elif base[owner]["archives"]["framework/"+jar].get("dex", -1) < 0:
+            record["status"] = "control_dex_scan_failed"
+        elif base[owner]["archives"]["framework/"+jar]["dex"] == 0:
             record["status"] = "control_jar_without_dex"
         else:
             record["status"] = "control_provider_requires_source_review"

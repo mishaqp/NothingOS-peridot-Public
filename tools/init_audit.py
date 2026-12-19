@@ -121,7 +121,10 @@ def scan(image: Path, part: str) -> dict:
             if not raw:
                 result["unreadable"] += 1
             elif is_rc:
+                first = len(result["services"])
                 parse_rc(raw, result)
+                for item in result["services"][first:]:
+                    item["source"] = name
                 result["scripts"] += 1
             else:
                 for target in re.findall(rb"^\s*@include\s+(\S+)", raw, re.M):
@@ -235,7 +238,11 @@ def compare(base: dict, donor: dict) -> dict:
     for label, keys in sorted(examples.items()):
         if keys:
             names = {key.rsplit("/", 1)[-1] for key in keys}
-            identifiers[label] = [name[:70] for name in sorted(names) if SAFE.fullmatch(name)][:3]
+            identifiers[label] = [name[:70] for name in sorted(names) if SAFE.fullmatch(name)][:8]
+    for name in sorted(examples["duplicate_review"])[:5]:
+        identifiers["definitions_"+name] = [[part, item["source"], Path(item["executable"]).name]
+                                             for part, item in services[name][:5]
+                                             if SAFE.fullmatch(Path(item["executable"]).name)]
     if identifiers:
         print("::notice title=Init review identifiers::" + json.dumps(identifiers))
     return summary

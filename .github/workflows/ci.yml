@@ -14,6 +14,12 @@ jobs:
           persist-credentials: false
       - run: python3 -m unittest discover -s tests -v
       - run: python3 tools/inventory.py --help
+      - name: Verify the SDK signer parser using a disposable code-free APK
+        run: |
+          sdk_tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          test -x "$sdk_tools/aapt2"
+          test -x "$sdk_tools/apksigner"
+          PATH="$sdk_tools:$PATH" python3 -m unittest discover -s tests -p apk_signer_integration.py -v
   android-host-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 10

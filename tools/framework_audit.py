@@ -10,7 +10,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 
-from tools import init_audit, device_config, dex_references
+from tools import init_audit, device_config, dex_references, privapp_audit
 from tools.interface_research import Reader
 from tools.payload_extract import extract_partition, manifest, unpack_zip
 from tools.policy_preflight import FRAMEWORK, HARDWARE
@@ -26,7 +26,7 @@ MARKERS = ["com.nothing.camera.postproc", "vendor.cnce.hardware.facsvc", "vendor
     "vendor.noth.hardware."+name for name in ("camera", "face", "sensor.sensor_extension", "charge",
                                             "security.cryptoeng", "stability", "thermal",
                                             "wifi.hostapd", "wifi.supplicant")]
-PROPS = {"ro.product.device", "ro.product.mod_device", "ro.media.xml_variant.profiles",
+PROPS = {"ro.product.device", "ro.product.mod_device", "ro.media.xml_variant.profiles", "ro.zygote",
          "vendor.media.target_variant", "ro.vendor.qti.va_aosp.support", "ro.bluetooth.leaudio_offload.supported",
          "persist.bluetooth.leaudio_offload.disabled", "ro.vendor.localhbm.enable", "ro.build.type",
          "ro.build.version.security_patch", "ro.vendor.build.security_patch", "ro.control_privapp_permissions",
@@ -90,9 +90,18 @@ def manifest_summary(text):
     if not pkg:
         raise ValueError("missing package")
     result = {"pkg": pkg, "uid": field(sections[0][1], "sharedUserId"),
-              "target": "", "required": [], "broadcasts": [], "provided": []}
+              "target": "", "required": [], "broadcasts": [], "provided": [],
+              "privileged": [], "requested": [], "unparsed_flags": 0}
     for kind, attrs in sections:
         name = field(attrs, "name")
+        if name and kind in ("uses-permission", "uses-permission-sdk-23", "uses-permission-sdk-m"):
+            result["requested"].append(name)
+        if pkg == "android" and kind == "permission" and name:
+            flag = privapp_audit.privileged(attrs.get("protectionLevel", "0"))
+            if flag is None:
+                result["unparsed_flags"] += 1
+            elif flag:
+                result["privileged"].append(name)
         if kind == "overlay":
             result["target"] = field(attrs, "targetPackage")
         if kind == "protected-broadcast" and name in BROADCASTS:
@@ -192,12 +201,22 @@ def inspect_archive(reader, relative, prefix, part, work):
         return row
 
 
-def xml_info(data):
+def xml_info(data, entries=None, libraries=None):
     if not data or b"<!DOCTYPE" in data.upper() or b"<!ENTITY" in data.upper():
         raise ValueError("bad system config")
     root = ET.fromstring(data)
-    return {element.get("name"): element.get("file") for element in root.findall("library")
-            if IDENT.fullmatch(element.get("name", "")) and element.get("file")}
+    if entries is not None:
+        privapp_audit.collect(root, entries)
+    if libraries is None:
+        libraries = {}
+    for element in root.findall("library"):
+        name, path = element.get("name", ""), element.get("file")
+        if IDENT.fullmatch(name) and path:
+            if name in libraries and libraries[name] != path:
+                libraries[name] = None  # Conflict, including across XML files on one partition.
+            else:
+                libraries[name] = path
+    return libraries
 
 
 def scan(image, part, work):
@@ -207,7 +226,7 @@ def scan(image, part, work):
     if prefix is None:
         raise ValueError("partition root not found")
     props, archives, libraries = {}, {}, {}
-    failed, files = [], []
+    failed, files, entries = [], [], []
     def listing(rel):
         return reader.list(prefix+"/"+rel) or []
     for rel in ("build.prop", "etc/build.prop"):
@@ -223,7 +242,7 @@ def scan(image, part, work):
             relative = folder+"/"+name
             if folder in ("etc/permissions", "etc/sysconfig") and name.endswith(".xml"):
                 try:
-                    libraries.update(xml_info(reader.read(prefix+"/"+relative)))
+                    xml_info(reader.read(prefix+"/"+relative), entries, libraries)
                 except (ET.ParseError, ValueError):
                     failed.append(relative)
             paths = [relative]
@@ -239,7 +258,7 @@ def scan(image, part, work):
     if not files:
         raise ValueError("no inventory for "+part)
     return {"archives": archives, "failed": failed, "files": files, "props": props, "libraries": libraries,
-            "init": init_audit.scan(image, part)}
+            "init": init_audit.scan(image, part), "privapp_entries": entries}
 
 
 def packages(tree):
@@ -254,7 +273,8 @@ def view(tree):
     ids = {row["pkg"] for _, _, row in rows if "pkg" in row}
     unresolved = {(row["pkg"], lib) for _, _, row in rows for lib in row.get("required", []) if lib not in libs}
     missing = {lib for data in tree.values() for lib, path in data["libraries"].items()
-               if re.fullmatch(r"/(?:system|system_ext|product)/framework/[^/]+\.jar", path) and path not in files}
+               if path is None or (re.fullmatch(r"/(?:system|system_ext|product)/framework/[^/]+\.jar", path)
+                                   and path not in files)}
     uids = defaultdict(dict)
     for _, _, row in rows:
         if row.get("uid") and row.get("signers"):
@@ -349,8 +369,10 @@ def compare(base, donor, property_output=None):
         a, b = base[part]["props"], donor[part]["props"]
         deltas[part] = {key: [a.get(key), b.get(key)] for key in sorted(set(a)|set(b))
                         if a.get(key) != b.get(key)}
-    notice("Hardware related property differences", deltas)
-    notice("Retained properties", {part: hardware[part]["props"] for part in HARDWARE})
+    notice("Hardware related properties", {"differences": deltas,
+            "retained": {part: hardware[part]["props"] for part in HARDWARE},
+            "zygote": {p: d["props"].get("ro.zygote") for p, d in mixed.items()}})
+    notice("Platform privileged permissions XML coverage", privapp_audit.compare(base, mixed))
     config = device_config.plan(base, donor)
     notice("Peridot config correction", config)
     if property_output:

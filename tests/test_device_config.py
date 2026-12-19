@@ -39,6 +39,8 @@ class DeviceConfigTests(TestCase):
         self.assertEqual(status(), "no_parsed_control_provider")
         self.base["system"]["archives"]["framework/nfc.jar"] = {"dex": 0}
         self.assertEqual(status(), "control_jar_without_dex")
+        self.base["system"]["archives"]["framework/nfc.jar"]["dex"] = -1
+        self.assertEqual(status(), "control_dex_scan_failed")
         self.base["system"]["archives"]["framework/nfc.jar"]["dex"] = 1
         self.assertEqual(status(), "control_provider_requires_source_review")
         self.donor["system"]["libraries"][config.NFC] = "/system/framework/another.jar"
