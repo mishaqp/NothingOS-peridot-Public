@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build the Android 26Q2 compiler with its own static libsepol.
 set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
 out=$1
 mkdir -p "$out"
 cd "$out"
@@ -13,4 +14,5 @@ tar -xzf source.tar.gz --strip-components=1 -C src
 cd src
 make -C libsepol/src -j4 libsepol.a CFLAGS=-O2
 cc -DANDROID -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -Ilibsepol/include -Ilibsepol/cil/include secilc/secilc.c libsepol/src/libsepol.a -o ../secilc
+python3 "$root/tests/camera_compiler_smoke.py" ../secilc
 echo "Android 26Q2 external/selinux $rev"

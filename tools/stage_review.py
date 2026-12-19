@@ -5,8 +5,9 @@ import io
 import json
 import re
 import subprocess
-from tools.native_preflight import FRAMEWORK, HARDWARE, names
 import zipfile
+
+from tools.native_preflight import FRAMEWORK, HARDWARE, names
 
 STAGES = [
     (17295076634, "e7006d9b51492b1b3db1bdb7db19af897b34c4b50d7d11cd2914a922ff8e8ac6"),
@@ -72,6 +73,27 @@ def review_clients(plan, base, donor):
             "unparsed_hardware": unparsed, "flash_allowed": False}
 
 
+def review_device_interfaces(reports):
+    """Trace vendor AIDL instances to declarations from the original peridot pair."""
+    for name in ("target-framework.json", "base-interfaces.json"):
+        for part, info in reports[name].items():
+            matches = []
+            for path, doc in info["vintf"].items():
+                if doc["type"] not in ("framework", "device") or doc["level"]:
+                    continue
+                for hal in doc["hals"]:
+                    if hal["format"] == "aidl" and hal["name"].startswith(("vendor.lineage.health",
+                            "vendor.qti.hardware.qconfig", "vendor.xiaomi.")):
+                        matches.append([path.rsplit("/", 1)[-1], hal["name"], hal["versions"],
+                                        hal["interfaces"], hal["fqnames"]])
+            if matches:
+                print(f"::notice title=Original {part}::"+json.dumps(matches)[:6500].replace("%", "%25"))
+    for name in ("donor-interfaces.json", "target-framework.json"):
+        props = reports[name]["system"]["properties"]
+        allowed = {k:v for k,v in props.items() if k.endswith((".version.release", ".version.sdk"))}
+        print(f"::notice title=SDK {name}::"+json.dumps(allowed).replace("%", "%25"))
+
+
 def main():
     reports = {}
     for stage, (artifact, digest) in enumerate(STAGES, 1):
@@ -88,6 +110,7 @@ def main():
                         message = json.dumps(result, ensure_ascii=True)[:3500].replace('%', '%25')
                         print(f'::notice title=Stage {stage} {name}::{message}')
 
+    review_device_interfaces(reports)
     review = review_clients(reports["port-plan.json"], reports["base-native.json"],
                             reports["donor-native.json"])
     print("::notice title=Client review::" + json.dumps(review).replace("%", "%25"))
