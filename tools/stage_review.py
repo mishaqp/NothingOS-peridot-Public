@@ -77,17 +77,17 @@ def review_device_interfaces(reports):
     """Trace vendor AIDL instances to declarations from the original peridot pair."""
     for name in ("target-framework.json", "base-interfaces.json"):
         for part, info in reports[name].items():
-            matches = []
+            matches = set()
             for path, doc in info["vintf"].items():
                 if doc["type"] not in ("framework", "device") or doc["level"]:
                     continue
                 for hal in doc["hals"]:
                     if hal["format"] == "aidl" and hal["name"].startswith(("vendor.lineage.health",
                             "vendor.qti.hardware.qconfig", "vendor.xiaomi.")):
-                        matches.append([path.rsplit("/", 1)[-1], hal["name"], hal["versions"],
-                                        hal["interfaces"], hal["fqnames"]])
+                        matches.add(json.dumps([path.rsplit("/", 1)[-1], hal["name"], hal["versions"],
+                                                hal["interfaces"], hal["fqnames"]]))
             if matches:
-                print(f"::notice title=Original {part}::"+json.dumps(matches)[:6500].replace("%", "%25"))
+                print(f"::notice title=Original {part}::"+json.dumps([json.loads(m) for m in sorted(matches)])[:6500].replace("%", "%25"))
     for name in ("donor-interfaces.json", "target-framework.json"):
         props = reports[name]["system"]["properties"]
         allowed = {k:v for k,v in props.items() if k.endswith((".version.release", ".version.sdk"))}
@@ -96,6 +96,7 @@ def review_device_interfaces(reports):
 
 def main():
     reports = {}
+    summaries = {}
     for stage, (artifact, digest) in enumerate(STAGES, 1):
         url = f'repos/mishaqp/NothingOS-peridot-Public/actions/artifacts/{artifact}/zip'
         raw = subprocess.check_output(['gh', 'api', url])
@@ -107,8 +108,8 @@ def main():
                     reports[name] = json.loads(archive.read(name))
                     result = summarize(name, reports[name])
                     if result is not None:
-                        message = json.dumps(result, ensure_ascii=True)[:3500].replace('%', '%25')
-                        print(f'::notice title=Stage {stage} {name}::{message}')
+                        summaries[name] = result
+    print("::notice title=Pinned stages 1-8::"+json.dumps(summaries).replace("%", "%25"))
 
     review_device_interfaces(reports)
     review = review_clients(reports["port-plan.json"], reports["base-native.json"],
