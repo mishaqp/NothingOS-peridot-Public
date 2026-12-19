@@ -28,3 +28,23 @@ class PolicyTests(unittest.TestCase):
             paths,ver,genfs,extras=select_inputs(f,t)
             self.assertEqual(len(paths),5)
             self.assertEqual(extras,["system_ext/system_ext_sepolicy_oem.cil"])
+
+    def test_aliases_must_be_identical(self):
+        from unittest.mock import patch
+        from tools.policy_preflight import collect
+        with tempfile.TemporaryDirectory() as d:
+            output=Path(d)/"out"
+            def fake_read(reader, path, destination):
+                destination.parent.mkdir(parents=True,exist_ok=True)
+                destination.write_bytes(b"identical")
+            def different_read(reader, path, destination):
+                destination.parent.mkdir(parents=True,exist_ok=True)
+                destination.write_bytes(path.encode())
+            with patch("tools.policy_preflight.Reader") as reader:
+                reader.return_value.list.return_value=["plat_sepolicy.cil"]
+                with patch("tools.policy_preflight.read_policy",side_effect=fake_read):
+                    collect("image","system",output)
+                    self.assertEqual((output/"system/plat_sepolicy.cil").read_bytes(),b"identical")
+                with patch("tools.policy_preflight.read_policy",side_effect=different_read):
+                    with self.assertRaisesRegex(ValueError,"conflicting policy directory aliases"):
+                        collect("image","system",Path(d)/"different")
