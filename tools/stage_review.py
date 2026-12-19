@@ -3,7 +3,9 @@ import collections
 import hashlib
 import io
 import json
+import re
 import subprocess
+from tools.native_preflight import FRAMEWORK, HARDWARE, names
 import zipfile
 
 STAGES = [
@@ -20,11 +22,11 @@ STAGES = [
 
 def summarize(name, data):
     if name == 'native-adaptation.json':
-        return [data['summary'], data['dependency_losses'][:12], data['donor_service_review'][:5]]
+        return [data['summary'], data['dependency_losses'][:12], data['donor_service_review']]
     if name == 'port-plan.json':
         rows = data['interface_review']
         return [data['summary'], collections.Counter(r['baseline_relation'] for r in rows),
-                [r for r in rows if r['baseline_relation'].startswith('donor-only')][:10]]
+                [r['name'] for r in rows if r['baseline_relation'].startswith('donor-only')]]
     if name == 'control.json':
         return {**data, 'inputs': [r['file'] for r in data.get('inputs', [])]}
     if name in ('compatibility.json', 'donor-layout.json', 'super-compatibility.json',
@@ -32,7 +34,46 @@ def summarize(name, data):
         return {k: v if len(str(v)) < 500 else len(v) for k, v in data.items()}
 
 
+def review_clients(plan, base, donor):
+    """Correlate init ELFs with HAL stub names and same-path original dependencies."""
+    gaps = [r for r in plan["interface_review"] if r["baseline_relation"].startswith("donor-only")]
+    clients = {}
+    unseen = []
+    unparsed = collections.Counter()
+    for part in HARDWARE:
+        for entry in base[part]["service_executables"].values():
+            if entry["status"] != "parsed":
+                unparsed[entry["status"]] += 1
+    for part in FRAMEWORK:
+        for path, entry in donor[part]["service_executables"].items():
+            if entry["status"] != "parsed":
+                continue
+            bits = entry["bits"]
+            original = base[part]["service_executables"].get(path, {})
+            comparable = (original.get("status") == "parsed" and original["bits"] == bits
+                          and original["machine"] == entry["machine"])
+            hardware = names(base, bits, HARDWARE)
+            for dep in entry["needed"]:
+                for gap in gaps:
+                    suffix = (r"(?:-V[0-9]+)?-(?:ndk(?:_platform)?|cpp)\.so"
+                              if gap["format"] == "aidl" else r"@[0-9]+\.[0-9]+\.so")
+                    if re.fullmatch(re.escape(gap["name"]) + suffix, dep):
+                        clients.setdefault(dep, []).append(path)
+                if dep in hardware or dep in names(donor, bits, FRAMEWORK):
+                    continue
+                if dep in names(base, bits, FRAMEWORK):
+                    reason = "baseline_provider_only"
+                elif comparable and dep in original["needed"]:
+                    reason = "also_unseen_in_control"
+                else:
+                    reason = "unresolved"
+                unseen.append([path, bits, dep, reason])
+    return {"direct_stub_references": clients, "unseen": unseen,
+            "unparsed_hardware": unparsed, "flash_allowed": False}
+
+
 def main():
+    reports = {}
     for stage, (artifact, digest) in enumerate(STAGES, 1):
         url = f'repos/mishaqp/NothingOS-peridot-Public/actions/artifacts/{artifact}/zip'
         raw = subprocess.check_output(['gh', 'api', url])
@@ -41,10 +82,15 @@ def main():
         with zipfile.ZipFile(io.BytesIO(raw)) as archive:
             for name in archive.namelist():
                 if name.endswith('.json'):
-                    result = summarize(name, json.loads(archive.read(name)))
+                    reports[name] = json.loads(archive.read(name))
+                    result = summarize(name, reports[name])
                     if result is not None:
                         message = json.dumps(result, ensure_ascii=True)[:3500].replace('%', '%25')
                         print(f'::notice title=Stage {stage} {name}::{message}')
+
+    review = review_clients(reports["port-plan.json"], reports["base-native.json"],
+                            reports["donor-native.json"])
+    print("::notice title=Client review::" + json.dumps(review).replace("%", "%25"))
 
 
 if __name__ == '__main__':

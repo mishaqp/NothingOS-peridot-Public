@@ -48,3 +48,13 @@ class PolicyTests(unittest.TestCase):
                 with patch("tools.policy_preflight.read_policy",side_effect=different_read):
                     with self.assertRaisesRegex(ValueError,"conflicting policy directory aliases"):
                         collect("image","system",Path(d)/"different")
+
+    def test_diagnostics_do_not_export_source_or_paths(self):
+        from tools.policy_preflight import diagnostic_context
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)/"secret.cil"
+            path.write_text("(type private_type)\n(secret private_name)")
+            context = diagnostic_context(f"invalid syntax at {path}:1\nsecret at {path}:2".lower(), [path])
+            self.assertEqual(context["locations"], [[0, 1, "type"], [0, 2, "other"]])
+            self.assertNotIn("secret", str(context))
+            self.assertNotIn("private", str(context))
