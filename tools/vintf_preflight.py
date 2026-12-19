@@ -90,7 +90,9 @@ def activate(tools, dirs, apex):
 
 
 def skus(partition):
-    files = (partition/"etc/vintf").glob("manifest_*.xml")
+    files = list((partition/"etc/vintf").glob("manifest_*.xml"))
+    if partition.name == "odm":
+        files.extend((partition/"etc").glob("manifest_*.xml"))
     return [""] + sorted({p.stem[len("manifest_"):] for p in files})
 
 

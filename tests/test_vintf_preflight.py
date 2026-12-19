@@ -65,3 +65,12 @@ class VintfTests(unittest.TestCase):
             self.assertEqual((dest/"etc/vintf"/original.name).read_bytes(), b"unchanged")
             self.assertFalse((original.parent/MATRIX.name).exists())
             self.assertEqual((dest/"etc/vintf"/MATRIX.name).read_bytes(), MATRIX.read_bytes())
+
+    def test_legacy_and_modern_odm_skus(self):
+        from tools.vintf_preflight import skus
+        with tempfile.TemporaryDirectory() as tmp:
+            odm = Path(tmp)/"odm"
+            (odm/"etc/vintf").mkdir(parents=True)
+            for name in ("etc/manifest_one.xml", "etc/manifest_two.xml", "etc/vintf/manifest_two.xml"):
+                (odm/name).touch()
+            self.assertEqual(skus(odm), ["", "one", "two"])

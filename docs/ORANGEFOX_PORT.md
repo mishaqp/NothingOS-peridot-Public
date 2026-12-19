@@ -36,5 +36,14 @@ sizes and SHA-256 values in the manifest. It requires the reference dynamic
 group membership and limits. The reported `remaining_group_bytes` excludes
 snapshot overhead. Only the three framework candidates
 can change without separate AVB review of vbmeta and vbmeta_system.
-A matching manifest cannot prove the reconstructed bytes, signatures or
-rollback indexes. Never change declared dates to conceal an older framework.
+For a supplied candidate, the check also reconstructs each protected partition
+in a private temporary directory and compares its digest and size to the
+pinned reference. Unsupported payload operations abort the check. The
+`verified_protected_partitions` list excludes the framework and the two
+AVB review exceptions. This does not verify signatures or rollback indexes.
+Use `--verify-control` to exercise the same logic against the unmodified OTA. Never change declared dates to conceal an older framework.
+
+[Run 50547806004](https://github.com/mishaqp/NothingOS-peridot-Public/actions/runs/50547806004)
+reconstructed all 33 protected partitions from the original 38-partition
+crDroid payload. These include boot, init_boot, vendor_boot, dtbo, recovery,
+system_dlkm, vendor_dlkm, modem, vendor and odm. No candidate OTA was tested.
