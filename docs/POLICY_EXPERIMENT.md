@@ -29,8 +29,10 @@ export PATH="$out:$PATH"
 The Android compiler determines whether the hybrid step runs. Both
 compilers use policy version 30, MLS, and neverallow checking. Reports
 include bounded diagnostic locations as zero-based input index, one-based
-line and an allowlisted statement kind. Read the control and hybrid
-statuses in the report even when Actions completes successfully.
+line and an allowlisted statement kind. The workflow records the original and adapted outcomes separately.
+Early experimental runs could complete successfully even with failed compilation.
+The current gate requires a successful control and effective hybrid, and keeps
+`flash_allowed` false.
 
 When the original compiles and the full hybrid fails, the workflow reports
 unresolved access-vector identifiers and checks the six other mixed framework
@@ -60,6 +62,16 @@ fails a neverallow assertion. No compiler invocation disables neverallow
 checking. This covers the assertions present in the supplied device CIL
 and the added guard. A source build can contain further assertions.
 
+[Run 50547939922](https://github.com/mishaqp/NothingOS-peridot-Public/actions/runs/50547939922)
+identified two colliding sysfs genfscon entries after resolving the camera
+reference. For an exact filesystem and path collision, the private trial
+keeps the original vendor or odm context and removes only the conflicting
+framework label in the scratch copy. It preserves access rules and leaves
+the peridot inputs intact. The next compiler phase reported neverallow
+violations. Counts of diagnostic keywords can include both an assertion
+heading and its printed statement. Use the indexed assertion summary for
+the number of actual failed checks.
+
 ## Local, private framework changes
 
 Use only the [pinned archives](SOURCES.md) on a private host. Keep
@@ -83,7 +95,7 @@ python3 -m tools.policy_adaptation "$w" "$w/results" --private-overlay
 python3 -m tools.policy_gate "$w/results"
 ```
 
-The adaptation expects the unmodified hybrid failure on these pins. The
+The adaptation expects the unmodified hybrid failure on these pins. Only after the effective hybrid compiles, the
 private output at `$w/overlay` contains only changed framework CIL files
 and the additional VINTF matrix in logical partition paths. Keep all of
 `$w` private. The runner deletes its private copies and publishes only

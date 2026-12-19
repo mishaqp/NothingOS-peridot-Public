@@ -12,7 +12,7 @@ def outcome(directory):
     control = read("control").get("status", "not_run")
     hybrid = read("hybrid").get("status", "not_run")
     camera = read("adaptation").get("camera", {})
-    adapted = camera.get("with_device_labels", camera.get("status", "not_run"))
+    adapted = camera.get("restricted", camera.get("with_device_labels", camera.get("status", "not_run")))
     passed = control == "compiled" and (
         hybrid == "compiled" or (hybrid == "compile_failed" and adapted == "compiled"))
     return {"control": control, "hybrid": hybrid, "adapted": adapted,

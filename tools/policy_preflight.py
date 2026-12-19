@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 from tools.interface_research import Reader
-from tools.policy_conflicts import assertion_summary
+from tools.policy_conflicts import assertion_summary, restrictions
 from tools.payload_extract import unpack_zip, manifest, extract_partition
 from tools.super_research import merge, read_lp, select, extract
 
@@ -179,7 +179,7 @@ def diagnostic_context(diagnostic, paths):
             "lines": len(diagnostic.splitlines())}
 
 
-def compile_policy(framework,target,work,output):
+def compile_policy(framework,target,work,output, *, conflicts=None):
     try:
         paths,version,genfs,extras=select_inputs(framework,target)
     except (OSError,ValueError) as e:
@@ -203,6 +203,8 @@ def compile_policy(framework,target,work,output):
                         "context":diagnostic_context(diagnostic,paths)}
                 if "neverallow check failed" in diagnostic or "neverallowx check failed" in diagnostic:
                     result["context"]["assertion_summary"] = assertion_summary(diagnostic, paths)
+                    if conflicts is not None:
+                        conflicts.update(restrictions(p.stdout.decode(errors="replace")) or {})
             except (OSError,subprocess.TimeoutExpired) as e:
                 result={"status":"compiler_unavailable_or_timeout","error":type(e).__name__}
             result.update({"vendor_mapping_version":version,"genfs_version":genfs,

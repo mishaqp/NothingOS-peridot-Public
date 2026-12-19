@@ -101,3 +101,24 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(result["allow_inputs"], {1: 2})
         self.assertEqual(result["classes"], {"file": 2})
         self.assertNotIn("read", str(result))
+
+    def test_limit_to_forbidden_permission_intersection(self):
+        from tools.policy_conflicts import restrictions, deny_fragment, assertion_summary
+        diag = """neverallow check failed at /a:19 from source.te:5
+  (neverallow protected_domain domain (tcp_socket (connect write)))
+    <root>
+    allow at /b:7 from vendor.te:3
+      (allow hw su_202604 (tcp_socket (read connect)))
+"""
+        result = assertion_summary(diag, [Path("/a"), Path("/b")])
+        self.assertEqual(result["sites"], [[0, 19]])
+        self.assertEqual(result["allow_inputs"], {1: 1})
+        fragment = deny_fragment(restrictions(diag))
+        self.assertIn("(and domain su_202604)", fragment)
+        self.assertIn("(deny protected_domain peridot_restricted_object_0 (tcp_socket (connect)))", fragment)
+        self.assertNotIn("read", fragment)
+        self.assertNotIn("write", fragment)
+        self.assertNotIn("(allow ", fragment)
+        self.assertIsNone(restrictions(diag.replace("su_202604", "other_target")))
+        self.assertIsNone(restrictions(diag.replace("read connect", "read")))
+        self.assertIsNone(restrictions(diag.replace("protected_domain", "self")))

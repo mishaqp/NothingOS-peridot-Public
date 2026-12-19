@@ -66,7 +66,7 @@ jobs:
           if python3 -c 'import json,sys; sys.exit(json.load(open("output/hybrid.json"))["status"] != "compile_failed")'; then
             python3 -m tools.policy_adaptation "$w" output --private-overlay
           fi
-      - name: Require passing compilation with all neverallow assertions enabled
+      - name: Require control and final enforcing compile with all neverallow assertions enabled
         if: always()
         run: python3 -m tools.policy_gate output
       - name: Publish derived results only

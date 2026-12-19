@@ -10,6 +10,7 @@ import shutil
 import tempfile
 
 from tools.genfs_adaptation import reconcile
+from tools.policy_conflicts import deny_fragment, REVIEWED
 from tools.policy_preflight import FRAMEWORK, HARDWARE, compile_policy, report_status, select_inputs
 
 # These patterns cover flat, generated CIL. Only secilc can decide validity.
@@ -139,10 +140,20 @@ def camera_trial(base, donor, work, report, destination=None):
             counts = reconcile(tree, base)
             summary["device_label_conflicts"] = counts
             if counts:
-                adapted = compile_policy(tree, base, work, root/"with_device_labels.json")
+                conflicts = {}
+                adapted = compile_policy(tree, base, work, root/"with_device_labels.json", conflicts=conflicts)
                 report_status(adapted, "with peridot genfs labels")
                 summary["with_device_labels"] = adapted["status"]
-        if destination and summary.get("with_device_labels", summary["status"]) == "compiled":
+                if adapted["status"] == "compile_failed" and {(obj, cls) for _, _, obj, cls in conflicts} == REVIEWED:
+                    fragment = deny_fragment(conflicts)
+                    with (tree/"system/plat_sepolicy.cil").open("a") as dst:
+                        dst.write(fragment)
+                    final = compile_policy(tree, base, work, root/"restricted.json")
+                    report_status(final, "restricted hybrid")
+                    summary["restricted"] = final["status"]
+                    summary["denials"] = len(conflicts)
+        effective = summary.get("restricted", summary.get("with_device_labels", summary["status"]))
+        if destination and effective == "compiled":
             summary["private_changes_sha256"] = stage_changes(tree, donor, destination)
         return summary
 
