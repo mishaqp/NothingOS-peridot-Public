@@ -157,14 +157,14 @@ def diagnostic_context(diagnostic, paths):
     locations = []
     for index, path in enumerate(paths):
         for match in re.finditer(re.escape(str(path).lower()) + r":([0-9]{1,9})", diagnostic):
+            if len(locations) >= 5:
+                break
             line = int(match.group(1))
             with path.open(errors="replace") as source:
                 text = next((v for n,v in enumerate(source,1) if n == line), "")
             token = re.match(r"\s*\(([a-z]+)", text)
             kind = token.group(1) if token and token.group(1) in kinds else "other"
             locations.append([index, line, kind])
-            if len(locations) == 5:
-                break
     return {"phases": [p for p in phases if p in diagnostic],
             "unsupported_caps": sorted(set(re.findall(
                 r"invalid policycap \((memfd_class|genfs_seclabel_wildcard|functionfs_seclabel|netif_wildcard)\)", diagnostic))),
@@ -202,8 +202,11 @@ def compile_policy(framework,target,work,output):
                                       "sha256":hashlib.sha256(x.read_bytes()).hexdigest()} for x in paths]})
     result["scope"]="Host secilc; standard Android 17 split-policy inputs; not a runtime or boot verdict"
     output.write_text(json.dumps(result,indent=2)+"\n")
+    return result
+
+def report_status(result, role):
     summary = {key: result[key] for key in ("status", "returncode", "context", "diagnostic_categories") if key in result}
-    print("::notice title=Policy experiment::"+json.dumps(summary),flush=True)
+    print(f"::notice title=Policy {role}::"+json.dumps(summary),flush=True)
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
@@ -216,7 +219,10 @@ def main():
     a=parser.parse_args()
     if a.role=="base": collect_base(a.archive,a.work,a.framework)
     elif a.role=="donor": collect_donor(a.archive,a.work,a.framework)
-    else: compile_policy(a.framework,a.target,a.work,a.output)
+    else:
+        result = compile_policy(a.framework,a.target,a.work,a.output)
+        role = a.output.stem if a.output.stem in ("distribution", "control", "hybrid") else "experiment"
+        report_status(result, role)
 
 if __name__=="__main__":
     main()

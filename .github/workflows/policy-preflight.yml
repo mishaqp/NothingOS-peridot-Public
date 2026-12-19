@@ -63,6 +63,9 @@ jobs:
         run: |
           w="$RUNNER_TEMP/policy-work"
           python3 -m tools.policy_preflight compile --work "$w" --framework "$w/donor" --target "$w/base" --output output/hybrid.json
+          if python3 -c 'import json,sys; sys.exit(json.load(open("output/hybrid.json"))["status"] != "compile_failed")'; then
+            python3 -m tools.policy_adaptation "$w" output
+          fi
       - name: Record gate result
         if: always()
         run: |
@@ -87,6 +90,7 @@ jobs:
             output/control.json
             output/hybrid.json
             output/gate.json
+            output/adaptation.json
           retention-days: 7
           if-no-files-found: warn
       - name: Cleanup all ROM and policy files
