@@ -4,6 +4,7 @@ on:
   push:
     branches: [research/peridot-policy]
     paths:
+      - 'tools/apex_review.py'
       - '.github/workflows/apex-review.yml'
 permissions:
   contents: read

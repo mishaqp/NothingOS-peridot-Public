@@ -31,6 +31,20 @@ def member(package, name, output):
             raise ValueError("short APEX member")
 
 
+def unpack_payload(archive, directory):
+    # Google also ships compressed containers under a plain .apex suffix.
+    with zipfile.ZipFile(archive) as outer:
+        entries = outer.namelist()
+    if "original_apex" in entries:
+        if "apex_payload.img" in entries:
+            raise ValueError("ambiguous compressed APEX")
+        member(archive, "original_apex", directory/"original")
+        archive = directory/"original"
+    payload = directory/"payload"
+    member(archive, "apex_payload.img", payload)
+    return payload
+
+
 def provider(reader, lib, work):
     with tempfile.TemporaryDirectory(dir=work) as temp:
         file = Path(temp)/"library"
@@ -62,11 +76,7 @@ def inspect(image, work, part="system"):
                 archive = directory/"package"
                 try:
                     read_policy(reader, root+"/"+package, archive, MAX_BYTES)
-                    if package.endswith(".capex"):
-                        member(archive, "original_apex", directory/"original")
-                        archive = directory/"original"
-                    payload = directory/"payload"
-                    member(archive, "apex_payload.img", payload)
+                    payload = unpack_payload(archive, directory)
                     inner = Reader(payload)
                     listing = inner.list("/lib64")
                     if listing is None:

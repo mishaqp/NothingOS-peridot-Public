@@ -39,3 +39,20 @@ class ApexTests(unittest.TestCase):
         result = inspect("system", None)
         self.assertEqual(result["providers"], {})
         self.assertEqual(result["packages_seen"], 0)
+
+    def test_compressed_container_with_plain_apex_suffix(self):
+        import io
+        from tools.apex_review import unpack_payload
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            archive = directory/"module_compressed.apex"
+            inner = io.BytesIO()
+            with zipfile.ZipFile(inner, "w") as original:
+                original.writestr("apex_payload.img", b"fixture")
+            with zipfile.ZipFile(archive, "w") as wrapper:
+                wrapper.writestr("original_apex", inner.getvalue())
+            self.assertEqual(unpack_payload(archive, directory).read_bytes(), b"fixture")
+            with zipfile.ZipFile(archive, "a") as wrapper:
+                wrapper.writestr("apex_payload.img", b"unexpected")
+            with self.assertRaisesRegex(ValueError, "ambiguous"):
+                unpack_payload(archive, directory)
