@@ -9,10 +9,16 @@ def outcome(directory):
         path = directory/(name+".json")
         return json.loads(path.read_text()) if path.is_file() else {}
 
-    control = read("control").get("status", "not_run")
-    hybrid = read("hybrid").get("status", "not_run")
-    camera = read("adaptation").get("camera", {})
+    baseline, mixed, changes = read("control"), read("hybrid"), read("adaptation")
+    control = baseline.get("status", "not_run")
+    hybrid = mixed.get("status", "not_run")
+    camera = changes.get("camera", {})
     adapted = camera.get("restricted", camera.get("with_device_labels", camera.get("status", "not_run")))
+    # A previous adaptation in a reused directory cannot certify another compile.
+    if changes and not (baseline.get("compile_id") and mixed.get("compile_id")
+                        and changes.get("control_id") == baseline["compile_id"]
+                        and changes.get("hybrid_id") == mixed["compile_id"]):
+        adapted = "stale_report"
     passed = control == "compiled" and (
         hybrid == "compiled" or (hybrid == "compile_failed" and adapted == "compiled"))
     return {"control": control, "hybrid": hybrid, "adapted": adapted,

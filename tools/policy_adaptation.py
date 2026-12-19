@@ -123,7 +123,7 @@ def stage_changes(tree, donor, destination):
 
 
 def camera_trial(base, donor, work, report, destination=None):
-    """Compile the unchanged hybrid plus one registration-prohibited label in private scratch."""
+    """Try the camera label, original device contexts and access restrictions in private scratch."""
     condition = camera_check(base, donor, report)
     if condition != "unbound_lookup":
         return {"status": "blocked", "reason": condition}
@@ -194,7 +194,8 @@ def main():
             key = "+".join(selection)
             trials[key] = trial(base, donor, args.work, selection)
     print("::notice title=Donor policy partitions::" + json.dumps(trials))
-    report.update(donor_partitions=trials, flash_allowed=False)
+    report.update(donor_partitions=trials, flash_allowed=False,
+                  control_id=control["compile_id"], hybrid_id=hybrid["compile_id"])
     (args.reports/"adaptation.json").write_text(json.dumps(report, indent=2)+"\n")
 
 

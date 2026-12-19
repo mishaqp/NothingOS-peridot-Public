@@ -74,3 +74,7 @@ results on the same runner.
 | Original peridot | 42 | COMPATIBLE | 0 |
 | Unmodified donor | 44 | INCOMPATIBLE | 65 |
 | Donor plus the peridot matrix | 44 | COMPATIBLE | 0 |
+
+[Run 50548225580](https://github.com/mishaqp/NothingOS-peridot-Public/actions/runs/50548225580)
+reproduced all three results after extending the search to legacy ODM SKU
+manifest locations. Only the default SKU was present in these inputs.

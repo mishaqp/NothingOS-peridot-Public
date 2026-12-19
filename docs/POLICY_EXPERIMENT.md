@@ -1,8 +1,10 @@
-# Stage 6: split policy compilation (no flashable output)
+# Android 17 split policy compilation
+
+## Original stage 6
 
 Stage 5 run 50533922404 produced artifact 17328840833. The previous name/format triage is not compatibility validation. Of the 202 unmatched declarations, 187 also appear unmatched in the original crDroid framework comparison. The other 15 declarations are donor-specific in the scanned metadata (camera, face, fingerprint, charge, crypto, sensors, stability, thermal, Wi-Fi and NFC). They require actual client/dependency investigation, not deletion of declarations.
 
-This workflow extracts verified control policy inputs from the pinned peridot OTA, then attempts to compile with host secilc and neverallow checking enabled. Only if the control compiles does it download the pinned donor again and try mixed framework/peridot policy. It preserves stock target hardware inputs and performs no mutation. Full CIL and compiled policies remain temporary and are not uploaded. Reports contain hashes and derived diagnostics. No raw compiler diagnostic text is published.
+The workflow extracts verified control policy inputs from the pinned peridot OTA, then attempts to compile with host secilc and neverallow checking enabled. Only if the control compiles does it download the pinned donor again and try mixed framework/peridot policy. Adaptation edits a temporary copy of the donor framework. The peridot hardware inputs stay unchanged. Full CIL and compiled policies remain temporary and are not uploaded. Reports contain hashes and derived diagnostics. No raw compiler diagnostic text is published.
 
 Selection follows the standard Android 17 init split-policy path, including the vendor mapping and genfs label version. OEM-specific unselected fragments are listed for review. The host compiler is not necessarily the Android compiler and may be unable to parse new Android syntax; a failed control result is indeterminate, not a donor incompatibility. Even a successful hybrid compile does not prove runtime labels, VINTF, APEX/SKU, AVB or boot compatibility. Neverallow checks stay enabled; no permissive or security bypass is added. No flashable artifact.
 
@@ -72,6 +74,31 @@ violations. Counts of diagnostic keywords can include both an assertion
 heading and its printed statement. Use the indexed assertion summary for
 the number of actual failed checks.
 
+### Conflicting permissions
+
+[Run 50548597187](https://github.com/mishaqp/NothingOS-peridot-Public/actions/runs/50548597187)
+reported 14 failed assertions after preserving the two peridot labels.
+The compiler printed 72 matching access rules across five object and class
+pairs. A rule can match multiple assertions.
+
+| Target | Class | Matches |
+| --- | --- | ---: |
+| `su_202604` | `tcp_socket` | 60 |
+| `coredump_file_202604` | `file` | 6 |
+| `ashmem_libcutils_device_202604` | `chr_file` | 4 |
+| `debugfs_tracing_debug_202604` | `dir` | 1 |
+| `vendor_hal_camerapostproc_xiaomi_hwservice` | `hwservice_manager` | 1 |
+
+The [restriction generator](../tools/policy_conflicts.py) requires this
+reviewed set of pairs. For each recognized assertion it keeps the prohibited
+source set, intersects the prohibited targets with the reported object,
+and uses only permissions present in both statements. It adds CIL `deny`
+rules to the private framework copy. These subtract access at compile time.
+The original assertions remain in place and the compiler checks them again.
+The synthetic compiler tests check that access for another source, target or
+permission survives. Runtime effects on HALs, shared memory, diagnostics
+and camera clients still require investigation on peridot.
+
 ## Local, private framework changes
 
 Use only the [pinned archives](SOURCES.md) on a private host. Keep
@@ -95,8 +122,11 @@ python3 -m tools.policy_adaptation "$w" "$w/results" --private-overlay
 python3 -m tools.policy_gate "$w/results"
 ```
 
-The adaptation expects the unmodified hybrid failure on these pins. Only after the effective hybrid compiles, the
-private output at `$w/overlay` contains only changed framework CIL files
+Use a new work and results directory for every run. The gate checks that
+the adaptation report names the current control and hybrid compilation IDs.
+The adaptation expects the unmodified hybrid failure on these pins.
+After a successful final compile the private output at `$w/overlay`
+contains only changed framework CIL files
 and the additional VINTF matrix in logical partition paths. Keep all of
 `$w` private. The runner deletes its private copies and publishes only
 diagnostics and hashes. The local commands preserve both original ZIPs.

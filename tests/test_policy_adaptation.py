@@ -97,17 +97,34 @@ class AdaptationTests(unittest.TestCase):
         self.assertFalse(outcome(self.work)["compile_passed"])
         put("hybrid", {"status": "compiled"})
         self.assertFalse(outcome(self.work)["compile_passed"])
-        put("control", {"status": "compiled"})
+        put("control", {"status": "compiled", "compile_id": "base"})
         self.assertTrue(outcome(self.work)["compile_passed"])
-        put("hybrid", {"status": "compile_failed"})
-        put("adaptation", {"donor_partitions": {"system": "compiled"},
+        put("hybrid", {"status": "compile_failed", "compile_id": "mixed"})
+        ids = {"control_id": "base", "hybrid_id": "mixed"}
+        put("adaptation", {**ids, "donor_partitions": {"system": "compiled"},
                            "camera": {"status": "compile_failed"}})
         self.assertFalse(outcome(self.work)["compile_passed"])
-        put("adaptation", {"camera": {"status": "compile_failed", "with_device_labels": "compiled"}})
+        put("adaptation", {**ids, "camera": {"status": "compile_failed", "with_device_labels": "compiled"}})
         self.assertTrue(outcome(self.work)["compile_passed"])
         self.assertFalse(outcome(self.work)["flash_allowed"])
+        put("adaptation", {**ids, "camera": {"status": "compile_failed",
+                                           "with_device_labels": "compile_failed",
+                                           "restricted": "compiled"}})
+        self.assertTrue(outcome(self.work)["compile_passed"])
         put("hybrid", {"status": "compiler_unavailable_or_timeout"})
         self.assertFalse(outcome(self.work)["compile_passed"])
+
+    def test_gate_rejects_reused_or_unlinked_reports(self):
+        import json
+        from tools.policy_gate import outcome
+        (self.work/"control.json").write_text('{"status":"compiled","compile_id":"base"}')
+        (self.work/"hybrid.json").write_text('{"status":"compile_failed","compile_id":"mixed"}')
+        for ids in ({}, {"control_id": "old", "hybrid_id": "mixed"},
+                    {"control_id": "base", "hybrid_id": "old"}):
+            report = dict(ids, camera={"restricted": "compiled"})
+            (self.work/"adaptation.json").write_text(json.dumps(report))
+            self.assertEqual(outcome(self.work)["adapted"], "stale_report")
+            self.assertFalse(outcome(self.work)["compile_passed"])
 
     def test_private_stage_filters_inputs_and_refuses_overwrite(self):
         import shutil

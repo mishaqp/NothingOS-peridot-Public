@@ -60,5 +60,7 @@ statement in the donor platform policy at line 86000. See
 
 Keep boot, kernel modules, firmware, vendor, odm and the device trust chain
 specific to peridot. No installer is generated. A single OrangeFox full A/B
-OTA still requires a supported SPL combination, real libvintf checks, enforcing
-policy, correct target-files and signing, snapshot space and device testing.
+OTA still requires a supported SPL combination, enforcing policy on the phone,
+correct target-files and signing, snapshot space and device testing. See the
+subsequent [Android 17 VINTF results](VINTF_PREFLIGHT.md), [policy trials](POLICY_EXPERIMENT.md)
+and [protected partition comparison](ORANGEFOX_PORT.md).

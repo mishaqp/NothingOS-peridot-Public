@@ -6,6 +6,7 @@ import re
 import resource
 import subprocess
 import tempfile
+import uuid
 from pathlib import Path
 from tools.interface_research import Reader
 from tools.policy_conflicts import assertion_summary, restrictions
@@ -211,6 +212,7 @@ def compile_policy(framework,target,work,output, *, conflicts=None):
                            "unselected_oem_fragments":extras,
                            "inputs":[{"file":str(x.relative_to(framework if x.is_relative_to(framework) else target)),
                                       "sha256":hashlib.sha256(x.read_bytes()).hexdigest()} for x in paths]})
+    result["compile_id"] = uuid.uuid4().hex
     result["scope"]="Host secilc; standard Android 17 split-policy inputs; not a runtime or boot verdict"
     output.write_text(json.dumps(result,indent=2)+"\n")
     return result
