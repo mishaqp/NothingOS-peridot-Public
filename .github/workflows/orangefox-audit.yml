@@ -3,11 +3,15 @@ on:
   workflow_dispatch:
   push:
     branches: [research/peridot-policy]
-    paths: ['.github/workflows/orangefox-audit.yml', 'tools/orangefox_audit.py']
+    paths: ['.github/workflows/orangefox-audit.yml', 'tools/orangefox_audit.py', 'tools/orangefox_fetch.py']
 permissions:
   contents: read
 jobs:
   inspect:
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['9', '10']
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -21,7 +25,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends liblz4-1 openssl
           w="$RUNNER_TEMP/fox-inspection"
           mkdir -m 700 "$w"
-          python3 -m tools.orangefox_fetch "$w/recovery.zip" --version 9
+          python3 -m tools.orangefox_fetch "$w/recovery.zip" --version "${{ matrix.version }}"
       - name: Parse verified ramdisk, certificates and recovery hooks
         run: |
           w="$RUNNER_TEMP/fox-inspection"

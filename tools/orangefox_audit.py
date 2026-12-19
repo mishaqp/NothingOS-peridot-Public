@@ -15,7 +15,10 @@ import zipfile
 PINS = {
     "7": (56565915, "f0f04589b68fe096b6ff1fb522bc1b3598d1cb15d3692615b5e9607de30e62b0"),
     "9": (58402138, "79836e10a864492f1762b68ef8ec8bd3b32112d587176d2f33f51c0d676be8ab"),
+    # Supplied R12.0_10 digest. Replace None with the exact observed byte count after verification.
+    "10": (None, "7d483a88a6f34d684bdb81036cf33aeeb18cbf919bf533737d17d6f1d254f63b"),
 }
+ARCHIVE_LIMIT = 100_000_000
 # Public testkey.x509.pem, independently fingerprinted as described in docs/KYNE_AUDIT.md.
 TEST_SPKI = "ef57b690165cb561b5026922c00d2d6574e8b184fa7d161e076f06e06e6d35db"
 MIB = 1024**2
@@ -281,10 +284,11 @@ def summarize(image):
 def audit(path, ota_spki=None):
     with path.open("rb") as source:
         size = path.stat().st_size
-        if size not in {pin[0] for pin in PINS.values()}:
+        if not 0 < size <= ARCHIVE_LIMIT:
             raise ValueError("OrangeFox archive does not match the reviewed pin")
         digest = hashlib.file_digest(source, "sha256").hexdigest()
-        version = next((v for v, pin in PINS.items() if pin == (size, digest)), None)
+        version = next((v for v, (length, expected) in PINS.items()
+                        if length in (None, size) and expected == digest), None)
         if version is None:
             raise ValueError("OrangeFox archive does not match the reviewed pin")
         with zipfile.ZipFile(source) as archive:
@@ -295,7 +299,9 @@ def audit(path, ota_spki=None):
             if info.flag_bits & 1 or not 0 < info.file_size <= 128*MIB:
                 raise ValueError("invalid recovery entry")
             report = summarize(archive.read(info))
-    return {"archive": {"version": f"R12.0_{version}_crypto-peridot", "sha256": digest,
+    variant = "crypto-" if version in ("7", "9") else ""
+    label = f"R12.0_{version}_crypto-peridot" if variant else f"R12.0_{version}-peridot"
+    return {"archive": {"version": label, "sha256": digest, "bytes": size,
                         "third_party_pin": True}, "review": review(report, ota_spki), **report}
 
 

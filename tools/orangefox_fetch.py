@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 from urllib.parse import urlsplit
 
-from tools.orangefox_audit import PINS
+from tools.orangefox_audit import ARCHIVE_LIMIT, PINS
 
 API = "https://api.orangefox.download/v3"
 PROJECT = "recovery-for-xiaomi-devices"
@@ -41,28 +41,50 @@ def catalog(name, url, work):
     return []
 
 
+def release_urls(row, version):
+    """Use release metadata for discovery only. Digest verification stays mandatory."""
+    data = json.dumps(row)
+    if not (PINS[version][1] in data.lower() or re.search(rf"R12\.0_{version}(?!\d)", data)
+            or version == "7" and row.get("_id") == "6ab06b4434d647462e0f116d"):
+        return []
+    urls = []
+    for url in re.findall(r'https://[a-z0-9.-]+/[^"\\\s]+', data):
+        host = urlsplit(url).hostname
+        if (host and (host == "orangefox.download" or host.endswith(".orangefox.download"))
+                and url not in urls and len(url) <= 2048):
+            urls.append(url)
+    info = {"matching_release": True, "official_urls": len(urls),
+            "matching_hash": PINS[version][1] in data.lower(),
+            "fields": sorted(k for k in row if re.fullmatch("[a-z_0-9]{1,32}", k))[:40]}
+    if re.fullmatch("[0-9a-f]{24}", str(row.get("_id"))):
+        info["id"] = row["_id"]
+    print("::notice title=OrangeFox release metadata::" + json.dumps(info), flush=True)
+    return urls
+
+
 def sources(version, work):
     filename = f"OrangeFox-R12.0_{version}_crypto-peridot.zip"
     relative = f"/project/{PROJECT}/peridot/{filename}"
-    yield "sourceforge", "https://downloads.sourceforge.net" + relative
-    # Discover an official URL if the release is still listed. Neither API
-    # responses nor filenames can replace the independently configured pin.
+    if version != "10":
+        yield "sourceforge", "https://downloads.sourceforge.net" + relative
     devices = catalog("devices", API + "/devices/?limit=500&page=1", work)
+    if not devices and version == "10":
+        devices = catalog("lookup", API + "/devices/?codename=peridot", work)
     ids = {x["_id"] for x in devices if x.get("codename") == "peridot"
            and isinstance(x.get("_id"), str) and re.fullmatch("[0-9a-f]{24}", x["_id"])}
-    if len(ids) == 1:
-        rows = catalog("releases", API + "/releases/?device_id=" + ids.pop() + "&limit=100", work)
-        for row in rows:
-            url = row.get("url")
-            if not isinstance(url, str) or not re.fullmatch(r"https://[a-z0-9.-]+/[^\s]+", url):
-                continue
-            host = urlsplit(url).hostname
-            if not host or not (host == "orangefox.download" or host.endswith(".orangefox.download")):
-                continue
-            if (version == "7" and row.get("_id") == "6ab06b4434d647462e0f116d"
-                    or filename in (row.get("filename"), row.get("name"), urlsplit(url).path.split("/")[-1])):
-                yield "orangefox", url
-                break
+    if len(ids) == 1 or version == "10":
+        query = "device_id=" + ids.pop() if len(ids) == 1 else "codename=peridot"
+        rows = catalog("releases", API + "/releases/?" + query + "&limit=100", work)
+        print("::notice title=OrangeFox catalog::" + json.dumps(
+            {"devices": len(devices), "device_found": query.startswith("device_id="),
+             "releases": len(rows)}), flush=True)
+        urls = list(dict.fromkeys(url for row in rows for url in release_urls(row, version)))
+        for i, url in enumerate(urls[:4]):
+            yield "orangefox" if not i else f"orangefox_{i}", url
+    if version == "10":
+        yield "sourceforge", "https://downloads.sourceforge.net" + relative
+        yield "sourceforge_alt", "https://downloads.sourceforge.net" + relative.replace("_crypto-", "-")
+        return
     for mirror in ("master", "netix", "pilotfiber"):
         yield mirror, f"https://{mirror}.dl.sourceforge.net" + relative
     yield "project", f"https://sourceforge.net/projects/{PROJECT}/files/peridot/{filename}/download"
@@ -76,7 +98,10 @@ def fetch(output, version):
         work = Path(temp)
         for source, url in sources(version, work):
             data = work/source
-            if not request(source, url, data, size) or data.stat().st_size != size:
+            if not request(source, url, data, size or ARCHIVE_LIMIT):
+                continue
+            actual = data.stat().st_size
+            if not 0 < actual <= ARCHIVE_LIMIT or size not in (None, actual):
                 continue
             with data.open("rb") as src:
                 if hashlib.file_digest(src, "sha256").hexdigest() != digest:
@@ -84,7 +109,7 @@ def fetch(output, version):
                     continue
             data.chmod(0o600)
             os.link(data, output)
-            print(f"::notice title=Verified recovery archive::R12.0_{version} {size} bytes SHA-256 {digest}")
+            print(f"::notice title=Verified recovery archive::R12.0_{version} {actual} bytes SHA-256 {digest}")
             return
     raise SystemExit("No source matched the requested peridot archive")
 
