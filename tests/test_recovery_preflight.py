@@ -100,3 +100,25 @@ class RecoveryTests(unittest.TestCase):
         del new["vendor"]
         with self.assertRaisesRegex(ValueError, "partition set"):
             check_preservation(base, candidate)
+
+    def test_real_payload_extent_must_match_expected_boot_bytes(self):
+        from tools.recovery_preflight import verify_protected_bytes
+
+        data = b"x"*4096
+        sha = hashlib.sha256(data).digest()
+        info = integer(1, len(data)) + msg(2, sha)
+        extent = integer(1, 0) + integer(2, 1)
+        op = integer(1, 0) + integer(3, len(data)) + msg(6, extent)
+        manifest = msg(13, msg(1, b"boot") + msg(7, info) + msg(8, op))
+        header = struct.pack(">4sQQI", b"CrAU", 2, len(manifest), 1) + manifest + b"x"
+        base = {"layout": {"partitions": {"boot": {"sha256": sha.hex(), "size": len(data)}}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp)/"test.zip"
+            for blob in (data, b"y"*4096):
+                with zipfile.ZipFile(archive, "w") as ota:
+                    ota.writestr("payload.bin", header + blob)
+                if blob == data:
+                    verify_protected_bytes(archive, base, ["boot"])
+                else:
+                    with self.assertRaisesRegex(ValueError, "SHA mismatch"):
+                        verify_protected_bytes(archive, base, ["boot"])

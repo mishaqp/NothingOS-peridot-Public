@@ -2,14 +2,14 @@ name: OrangeFox OTA preflight
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, research/peridot-policy]
     paths:
       - '.github/workflows/recovery-preflight.yml'
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: recovery-preflight
+  group: recovery-preflight-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   recovery-plan:
@@ -33,11 +33,11 @@ jobs:
       - name: Download the known peridot OTA
         run: |
           mkdir -p "$RUNNER_TEMP/recovery-plan"
-          test "$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')" -ge 4000000
+          test "$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')" -ge 9000000
           python3 -m tools.resumable_download 'https://downloads.sourceforge.net/project/crdroid/peridot/13.x/crDroidAndroid-17.0-20261108-peridot-v13.1.zip' "$RUNNER_TEMP/recovery-plan/base.zip" --size 2795536103 --sha256 ca30b3021a3da688c6277eb07460a2a04d4dbf04aa4eb29661a49572c3e2e071
       - name: Verify OTA container and derive peridot partition plan
         run: |
-          python3 -m tools.recovery_preflight "$RUNNER_TEMP/recovery-plan/base.zip" donor-metadata/super-compatibility.json --out output
+          python3 -m tools.recovery_preflight "$RUNNER_TEMP/recovery-plan/base.zip" donor-metadata/super-compatibility.json --verify-control --out output
       - name: Publish only derived reports
         if: always()
         uses: actions/upload-artifact@v4

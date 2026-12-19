@@ -6,10 +6,11 @@ import hashlib
 import json
 import re
 import struct
+import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
 from tools.compare_ota import payload_manifest, LIMIT, digest
-from tools.payload_extract import BASE_SHA
+from tools.payload_extract import BASE_SHA, extract_partition, manifest
 
 CANDIDATES = ("system","product","system_ext")
 DONOR_REPORT_SHA = "c842f4dd044fb78d6c04e26e84fdbde007f46a17a94e358076ec4ed4f3965bca"
@@ -219,6 +220,27 @@ def check_preservation(base, candidate):
             "partition_bytes_verified": False, "flash_allowed": False}
 
 
+def verify_protected_bytes(archive, base, protected):
+    """Reconstruct pinned hardware one partition at a time, keeping no image."""
+    with zipfile.ZipFile(archive) as ota, ota.open("payload.bin") as payload:
+        parts, offset, block = manifest(payload)
+        for part in protected:
+            expected = base["layout"]["partitions"][part]
+            with tempfile.TemporaryDirectory() as work:
+                image = Path(work)/"private.img"
+                sha = extract_partition(payload, parts[part], offset, block, image)
+                if sha != expected["sha256"] or image.stat().st_size != expected["size"]:
+                    raise ValueError("reconstructed partition differs from peridot: " + part)
+
+
+def verify_candidate(archive, base, candidate):
+    result = check_preservation(base, candidate)
+    protected = result["matching_manifest_partitions"]
+    verify_protected_bytes(archive, base, protected)
+    result["verified_protected_partitions"] = protected
+    return result
+
+
 def main():
     a=argparse.ArgumentParser(description=__doc__)
     a.add_argument("base",type=Path)
@@ -226,6 +248,7 @@ def main():
     a.add_argument("--out",required=True,type=Path)
     a.add_argument("--candidate", type=Path, help="Local full OTA to check against peridot")
     a.add_argument("--candidate-sha256", help="Expected digest for the local OTA")
+    a.add_argument("--verify-control", action="store_true", help="Exercise preservation on the original OTA itself")
     o=a.parse_args()
     if (o.candidate is None) != (o.candidate_sha256 is None):
         a.error("--candidate and --candidate-sha256 must be supplied together")
@@ -233,8 +256,12 @@ def main():
         raise ValueError("donor report SHA mismatch")
     b=inspect_ota(o.base,BASE_SHA)
     p=plan(b,json.loads(o.donor_report.read_text()))
+    if o.verify_control:
+        verified = verify_candidate(o.base, b, b)
+        p["control_verified_partitions"] = verified["verified_protected_partitions"]
+        print("::notice title=Verified peridot control partitions::"+json.dumps(p["control_verified_partitions"]))
     if o.candidate:
-        p["preservation"] = check_preservation(b, inspect_ota(o.candidate, o.candidate_sha256))
+        p["preservation"] = verify_candidate(o.candidate, b, inspect_ota(o.candidate, o.candidate_sha256))
     o.out.mkdir(parents=True,exist_ok=True)
     (o.out/"base-recovery-ota.json").write_text(json.dumps(b,indent=2)+"\n")
     (o.out/"recovery-partition-plan.json").write_text(json.dumps(p,indent=2)+"\n")
