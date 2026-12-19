@@ -84,3 +84,20 @@ class PolicyTests(unittest.TestCase):
                  patch("tools.policy_preflight.subprocess.run", side_effect=fake_run):
                 compile_policy(root, root, root, output)
             self.assertEqual(json.loads(output.read_text())["status"], "compile_failed")
+
+    def test_summary_separates_assertion_sites_from_matching_rules(self):
+        from tools.policy_conflicts import assertion_summary
+        diagnostic = """neverallow check failed at /a:43
+  (neverallow domain protected (file (read)))
+    <root>
+    allow at /b:11
+      (allow service protected (file (read write)))
+    allow at /b:13
+      (allow client protected (file (read)))
+"""
+        result = assertion_summary(diagnostic, [Path("/a"), Path("/b")])
+        self.assertEqual(result["assertions"], 1)
+        self.assertEqual(result["sites"], [[0, 43]])
+        self.assertEqual(result["allow_inputs"], {1: 2})
+        self.assertEqual(result["classes"], {"file": 2})
+        self.assertNotIn("read", str(result))
