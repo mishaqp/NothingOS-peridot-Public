@@ -12,7 +12,8 @@ PUBLIC = {
     "vendor": {"vendor_pdt_app", "vendor-qti-testscripts", "aoncameraservice_app",
                "vendor_hal_debugutils_default", "vendor_cta_app", "vendor_logkit_app"},
     "system": {"su"},
-    "system_ext": {"backuptool", "recovery"},
+    # Normal boot excludes recovery_only and includes QSSI generic/private.
+    "system_ext": {"backuptool", "qti-testscripts"},
 }
 DECL = re.compile(rb"\s*\(typepermissive\s+([A-Za-z_][A-Za-z0-9_.-]*)\)\s*")
 

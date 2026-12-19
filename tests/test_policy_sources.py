@@ -28,3 +28,13 @@ class PolicySourcesTests(unittest.TestCase):
         reader.read.return_value = b"ro.build.type=user\nro.vendor.build.type=userdebug\nro.vendor.build.type=private"
         self.assertEqual(policy_sources.variants(reader, "vendor"), ["userdebug"])
         self.assertEqual(policy_sources.variants(reader, "system"), ["user"])
+
+    def test_normal_boot_excludes_recovery_only(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            path = root/"system_ext"/"policy.cil"
+            path.parent.mkdir()
+            path.write_text("(typepermissive backuptool)\n(typepermissive recovery)\n")
+            self.assertFalse(policy_sources.compare(root, [path])["system_ext"]["exact_set"])
+            path.write_text("(typepermissive backuptool)\n(typepermissive qti-testscripts)\n")
+            self.assertTrue(policy_sources.compare(root, [path])["system_ext"]["exact_set"])
