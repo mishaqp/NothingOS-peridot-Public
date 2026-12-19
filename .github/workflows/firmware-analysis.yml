@@ -1,0 +1,48 @@
+name: Firmware metadata analysis
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/firmware-analysis.yml'
+permissions:
+  contents: read
+concurrency:
+  group: firmware-analysis
+  cancel-in-progress: false
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test analyzer
+        run: python3 -m unittest discover -s tests -v
+      - name: Check temporary storage
+        run: |
+          mkdir -p "$RUNNER_TEMP/ota-inputs" output
+          df -h "$RUNNER_TEMP"
+          test "$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')" -ge 12000000
+      - name: Download pinned peridot baseline
+        run: |
+          curl --fail --location --retry 2 --connect-timeout 30 --max-time 1500 --max-filesize 4294967296 --proto '=https' --proto-redir '=https' -o "$RUNNER_TEMP/ota-inputs/base.zip" 'https://downloads.sourceforge.net/project/crdroid/peridot/13.x/crDroidAndroid-17.0-20261108-peridot-v13.1.zip'
+          echo "ca30b3021a3da688c6277eb07460a2a04d4dbf04aa4eb29661a49572c3e2e071  $RUNNER_TEMP/ota-inputs/base.zip" | sha256sum --check
+      - name: Download marble donor
+        run: |
+          curl --fail --location --retry 2 --connect-timeout 30 --max-time 1500 --max-filesize 7516192768 --proto '=https' --proto-redir '=https' -o "$RUNNER_TEMP/ota-inputs/donor.zip" 'https://pixeldrain.com/api/file/KeCM4bb6'
+      - name: Inspect archive metadata only
+        run: |
+          python3 tools/compare_ota.py "$RUNNER_TEMP/ota-inputs/donor.zip" "$RUNNER_TEMP/ota-inputs/base.zip" --base-sha256 ca30b3021a3da688c6277eb07460a2a04d4dbf04aa4eb29661a49572c3e2e071 --output output/compatibility.json
+          echo 'Metadata comparison completed. Not a flashable ROM.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish report only
+        uses: actions/upload-artifact@v4
+        with:
+          name: compatibility-metadata
+          path: output/compatibility.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Remove temporary ROMs
+        if: always()
+        run: rm -f "$RUNNER_TEMP/ota-inputs/base.zip" "$RUNNER_TEMP/ota-inputs/donor.zip"
