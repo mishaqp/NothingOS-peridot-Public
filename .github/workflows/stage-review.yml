@@ -1,0 +1,20 @@
+name: Review eight pinned research stages
+on:
+  workflow_dispatch:
+  push:
+    branches: [research/peridot-policy]
+    paths: ['.github/workflows/stage-review.yml', 'tools/stage_review.py']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m tools.stage_review
+        env:
+          GH_TOKEN: ${{ github.token }}
