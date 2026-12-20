@@ -12,11 +12,45 @@ from zipfile import ZipInfo
 from test_compare_ota import integer, msg
 from tools.recovery_storage import (
     DYNAMIC, FRAMEWORK, check_paths, check_storage_profile, check_update_flags,
-    cpio_fstabs, inspect_fstab, inspect_logical_image, payload_storage, ramdisk_fstabs,
+    cpio_fstabs, inspect_fstab, inspect_logical_image, payload_storage, ramdisk_fstabs, release_identity,
 )
 
 
 class StorageTests(unittest.TestCase):
+    @patch("tools.recovery_storage.Reader")
+    def test_build_identity_binds_fingerprint_to_real_android_release(self, reader):
+        image = reader.return_value
+        fp = "Example/project/peridot:17/BUILD.17/rev1:user/release-keys"
+        data = (f"ro.build.fingerprint={fp}\nro.build.version.release=17\n"
+                "ro.build.id=BUILD.17\nro.build.version.incremental=rev1\n"
+                "ro.build.version.sdk=37\nro.build.version.security_patch=2026-11-05\n"
+                "ro.build.date.utc=101\nro.build.type=user\n")
+        ota = {"build": fp, "build_incremental": "rev1", "sdk": "37",
+               "security_patch": "2026-11-05", "storage": {"max_timestamp": 101}}
+        image.read.return_value = data.encode()
+        self.assertTrue(release_identity(image, ota)["consistent"])
+        for field in ("build", "build_incremental", "sdk", "security_patch"):
+            self.assertFalse(release_identity(image, {**ota, field: "other"})["consistent"])
+        for old, replacement in ((":17/", ":16/"), ("peridot:", "other:"), ("BUILD.17", "OLD"),
+                                 ("rev1", "rev2"), (":user/", ":userdebug/"), ("rev1", "rev1|rev2")):
+            changed = fp.replace(old, replacement)
+            image.read.return_value = data.replace(fp, changed).encode()
+            self.assertFalse(release_identity(image, {**ota, "build": changed})["consistent"])
+        for bad in (b"", data.encode()+b"ro.build.id=BUILD.17\n", data.replace("=101", "=102").encode()):
+            image.read.return_value = bad
+            self.assertFalse(release_identity(image, ota)["consistent"])
+
+    @patch("tools.recovery_preflight.verify_layout")
+    def test_pinned_control_cannot_pass_as_candidate_by_identity(self, layout):
+        from tools.recovery_preflight import verify_candidate
+        base = {}
+        for value in ({}, {"consistent": False}, {"consistent": 1}):
+            layout.return_value = {"logical_images": {"system": {"release_identity": value}}}
+            with self.assertRaisesRegex(ValueError, "build identity"):
+                verify_candidate(None, base, base)
+        layout.return_value = {"logical_images": {"system": {"release_identity": {"consistent": True}}}}
+        self.assertEqual(verify_candidate(None, base, {}), layout.return_value)
+
     def test_reject_ambiguous_names_and_parallel_installers(self):
         normal = [ZipInfo("payload.bin"), ZipInfo("META-INF/com/android/metadata.pb")]
         check_paths(normal)

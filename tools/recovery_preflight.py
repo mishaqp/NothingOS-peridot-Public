@@ -128,7 +128,8 @@ def inspect_ota(path,expected_sha):
             raise ValueError("missing A/B property files table")
         return {"sha256":expected_sha,"device":meta["pre-device"],"ota_type":meta["ota-type"],
                 "sdk":meta.get("post-sdk-level"),"security_patch":meta.get("post-security-patch-level"),
-                "build":meta.get("post-build"),"payload_size":total,"metadata_size":metadata_size,
+                "build":meta.get("post-build"),"build_incremental":meta.get("post-build-incremental"),
+                "payload_size":total,"metadata_size":metadata_size,
                 "metadata_signature_bytes":signature_bytes,"payload_hash_checked":True,
                 "metadata_hash_checked":True,"streaming_offsets_checked":tables,
                 "layout":layout,"storage":storage,"signature_cryptographically_verified":False}
@@ -271,7 +272,7 @@ def verify_protected_bytes(archive, base, protected, *, candidate=None):
         return report, logical
 
 
-def verify_candidate(archive, base, candidate):
+def verify_layout(archive, base, candidate):
     result = check_preservation(base, candidate)
     check_storage_profile(base, candidate)
     protected = result["matching_manifest_partitions"]
@@ -281,6 +282,14 @@ def verify_candidate(archive, base, candidate):
         if not result["fstab"]["ramdisks"].get(part, {}).get("identical_to_vendor"):
             raise ValueError("ramdisk fstab does not match vendor")
     result["verified_protected_partitions"] = protected
+    return result
+
+
+def verify_candidate(archive, base, candidate):
+    result = verify_layout(archive, base, candidate)
+    identity = result["logical_images"]["system"].get("release_identity", {})
+    if identity.get("consistent") is not True:
+        raise ValueError("inconsistent peridot Android 17 build identity")
     return result
 
 
@@ -309,7 +318,9 @@ def main():
         part for part, settings in b["storage"]["postinstall"].items()
         if part in CANDIDATES and settings["filesystem"] not in ("", "erofs"))
     if o.verify_control:
-        verified = verify_candidate(o.base, b, b)
+        # Record contradictions on the pinned original. A local candidate must
+        # always pass the additional release identity check, even for this same ZIP.
+        verified = verify_layout(o.base, b, b)
         p["control_fstab"] = verified["fstab"]
         p["control_logical_images"] = verified["logical_images"]
         print("::notice title=Peridot logical images::"+json.dumps(p["control_logical_images"]), flush=True)

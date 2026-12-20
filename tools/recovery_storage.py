@@ -140,6 +140,41 @@ def check_storage_profile(base, candidate):
         raise ValueError("unexpected peridot dynamic partition profile")
 
 
+def release_identity(reader, ota):
+    """Cross-check a single peridot Android 17 build without trusting a shared fingerprint."""
+    keys = {"ro.build."+suffix for suffix in ("fingerprint", "version.release", "id",
+            "version.incremental", "version.sdk", "version.security_patch", "date.utc", "type")}
+    props = {}
+    for line in (reader.read("/system/build.prop") or b"").splitlines():
+        name, sep, value = line.partition(b"=")
+        name = name.strip().decode("ascii", "replace")
+        if name not in keys:
+            continue
+        if not sep or name in props or not value.strip():
+            return {"consistent": False, "reason": "ambiguous_build_properties"}
+        props[name] = value.strip().decode("ascii", "replace")
+    if len(props) != len(keys):
+        return {"consistent": False, "reason": "incomplete_build_properties"}
+    fingerprint = props["ro.build.fingerprint"]
+    # One reviewed product/target. Multiple post-build fingerprints require a separate profile.
+    parts = re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/peridot:([0-9]+)/"
+                         r"([A-Za-z0-9_.+-]+)/([A-Za-z0-9_.+-]+):([a-z]+)/[a-z0-9,.-]+", fingerprint)
+    if not parts:
+        return {"consistent": False, "reason": "unexpected_fingerprint_format_or_device"}
+    checks = {
+        "ota_fingerprint": ota.get("build") == fingerprint,
+        "android_release": parts[1] == props["ro.build.version.release"] == "17",
+        "build_id": parts[2] == props["ro.build.id"],
+        "incremental": parts[3] == props["ro.build.version.incremental"],
+        "ota_incremental": props["ro.build.version.incremental"] == ota.get("build_incremental"),
+        "user_build": parts[4] == props["ro.build.type"] == "user",
+        "sdk": props["ro.build.version.sdk"] == ota["sdk"] == "37",
+        "security_patch": props["ro.build.version.security_patch"] == ota["security_patch"],
+        "timestamp": props["ro.build.date.utc"] == str(ota["storage"]["max_timestamp"]),
+    }
+    return {"consistent": all(checks.values()), "checks": checks}
+
+
 def inspect_logical_image(image, part, ota):
     """Cross-check reconstructed filesystem, build properties and postinstall metadata."""
     reader = Reader(image)
@@ -168,6 +203,7 @@ def inspect_logical_image(image, part, ota):
         if seen != required.keys():
             raise ValueError("incomplete system version properties")
         status["system_version_matches"] = True
+        status["release_identity"] = release_identity(reader, ota)
     return status
 
 

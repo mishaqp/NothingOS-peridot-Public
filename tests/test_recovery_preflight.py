@@ -25,7 +25,8 @@ def fixture(path, bad_hash=False, bad_offset=False, device="peridot"):
             z.writestr(META,meta)
     def meta(items):
         t=",".join(f"{n}:{o:010d}:{s:010d}" for n,o,s in items)
-        return f"ota-type=AB\npre-device={device}\npost-sdk-level=37\npost-security-patch-level=2026-11-01\nota-property-files={t}\n"
+        return (f"ota-type=AB\npre-device={device}\npost-sdk-level=37\npost-build-incremental=rev1\n"
+                f"post-security-patch-level=2026-11-01\nota-property-files={t}\n")
     keys=("payload.bin",PROPS,"metadata","payload_metadata.bin")
     write(meta([(n,0,0) for n in keys]))
     with zipfile.ZipFile(path) as z, path.open("rb") as f:
@@ -39,6 +40,7 @@ class RecoveryTests(unittest.TestCase):
             path=Path(d)/"synthetic.zip"
             fixture(path)
             b=inspect_ota(path,digest(path))
+            self.assertEqual(b["build_incremental"], "rev1")
             self.assertTrue(b["payload_hash_checked"])
             self.assertFalse(b["signature_cryptographically_verified"])
             donor={"inspected":{n:{"format":"erofs","size":200,"sha256":"0"*64,
