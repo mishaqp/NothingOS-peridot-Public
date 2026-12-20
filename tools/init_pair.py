@@ -17,9 +17,9 @@ TEST_IMPORTS = {
 }
 
 
-def properties(reader, part, root):
+def properties(reader, part, root, *, allowed=VALUES):
     """Retain only allowlisted selector values. Reject ambiguity rather than infer runtime priority."""
-    values = {key: [] for key in VALUES}
+    values = {key: [] for key in allowed}
     files = set()
     complete = True
     paths = deque(["/build.prop", "/etc/build.prop", "/default.prop"])
@@ -48,8 +48,8 @@ def properties(reader, part, root):
                 paths.extend("/etc/" + name for name in sorted(variants))
             key, _, value = line.partition("=")
             key, value = key.strip(), value.strip()
-            if key in VALUES:
-                values[key].append(value if value in VALUES[key] else "unknown")
+            if key in allowed:
+                values[key].append(value if value in allowed[key] else "unknown")
     canonical = "/build.prop" if part in ("system", "vendor") else "/etc/build.prop"
     return {"build_prop_read": canonical in files, "imports_checked": complete,
             "values": values, "imports": []}

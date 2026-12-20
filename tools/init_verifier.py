@@ -6,18 +6,45 @@ import subprocess
 import tempfile
 
 from tools.compare_ota import digest
+from tools.init_pair import properties
 from tools.interface_research import Reader
 from tools.peridot_source import notice
 from tools.policy_preflight import FRAMEWORK, HARDWARE
 
 TOOL_SHA256 = "c315254be67715c503665128380fc3d2867ff123a2273cce081a540f3bedeb7c"
-UNSPECIFIED = re.compile(rb"No user specified for service '([A-Za-z0-9._-]{1,100})', so it would have been root\.")
+UNSPECIFIED = re.compile(rb"No user specified for service '([A-Za-z0-9._-]+)', so it (?:would have been|is) root\.")
+API_KEYS = {"ro.board.api_level": {"202604"}, "ro.board.first_api_level": {"34"},
+            "ro.product.first_api_level": {"34"}, "ro.vendor.api_level": set()}
 
 
 def result(code, diagnostic):
     services = sorted({match.decode() for match in UNSPECIFIED.findall(diagnostic)})
-    return {"passed": code == 0 and not services, "returncode": code,
+    return {"passed": code == 0 and b"No user specified for service" not in diagnostic, "returncode": code,
             "uid_unspecified": services, "diagnostic_lines": len(diagnostic.splitlines())}
+
+
+def uid_profile(base, framework):
+    """Model the full-source Android 17 parser only on reviewed raw property inputs.
+
+    The host tool instead uses its own build shipping API. Never override its verdict.
+    """
+    vendor = {}
+    for part in FRAMEWORK + HARDWARE + ("system_dlkm", "vendor_dlkm"):
+        image = (framework if part in FRAMEWORK else base)/(part+".img")
+        observed = properties(Reader(image), part, "/system" if part == "system" else "",
+                              allowed=API_KEYS)
+        expected = {key: sorted(values) if part == "vendor" else [] for key, values in API_KEYS.items()}
+        if (not observed["build_prop_read"] or not observed["imports_checked"] or
+                observed["values"] != expected):
+            raise ValueError("unreviewed vendor API property source")
+        if part == "vendor":
+            vendor = observed["values"]
+    # libvendorsupport passes SDK < 35 through unchanged. init takes the lower
+    # of that value and the frozen board's current API when no override exists.
+    level = min(int(vendor["ro.product.first_api_level"][0]), int(vendor["ro.board.api_level"][0]))
+    return {"derived_vendor_api": level, "missing_user_on_aosp":
+            "implicit_root_warning" if level <= 202404 else "rejected",
+            "runtime_verified": False}
 
 
 def read_inputs(root, part, image, args):
@@ -70,7 +97,8 @@ def verify(work, host):
             if not count:
                 raise ValueError("empty init inventory")
             proc = subprocess.run(args, capture_output=True, timeout=90)
-            report[role] = dict(result(proc.returncode, proc.stderr), staged_rc=count)
+            report[role] = dict(result(proc.returncode, proc.stderr), staged_rc=count,
+                                full_source_model=uid_profile(base, framework))
     return report
 
 

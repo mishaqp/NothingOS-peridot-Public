@@ -15,6 +15,33 @@ init. Назначение root или произвольного UID для п�
 
 Статическая проверка в облачной среде использовала [закреплённые разделы Nothing OS](DONOR_SELECTION.md) сборки `2612091815` от декабря 2026 года и [контроль crDroid 13.1](BASE_SELECTION.md) от 8 ноября. У контроля сверены пять разделов. Для сравнения заменены только описи `system`, `system_ext` и `product`. Разделы `vendor` и `odm`, загрузочные образы и ядро оставлены от peridot. Перед повторным выбором медиаслужбы проверены SHA-256 всех трёх разделов Asteroids.
 
+### Какую ветку парсера ожидаем на самом устройстве
+
+В [парсере Android 17](https://android.googlesource.com/platform/system/core/+/android-17.0.0_r2/init/service_parser.cpp#54)
+хостовая сборка учитывает собственный BUILD_SHIPPING_API_LEVEL. Полная
+сборка init [проверяет ro.vendor.api_level](https://android.googlesource.com/platform/system/core/+/android-17.0.0_r2/init/service_parser.cpp#671).
+Для уровня свыше 202404 отсутствие user вызывает ошибку. Для более ранних
+значений предусмотрены предупреждение и неявный UID 0. Оба текста найдены
+в бинарных файлах init crDroid и Asteroids.
+
+В [повторной проверке](../tools/init_verifier.py) изучены свойства семи
+разделов в обоих наборах, включая импорты ODM для CN, GL и IN.
+Явного ro.vendor.api_level в этих файлах нет. В vendor значения
+ro.product.first_api_level и ro.board.first_api_level равны 34,
+ro.board.api_level равно 202604. [libvendorsupport](https://android.googlesource.com/platform/system/core/+/android-17.0.0_r2/libvendorsupport/version_props.cpp#23)
+оставляет SDK 34 без преобразования. В [property_service](https://android.googlesource.com/platform/system/core/+/android-17.0.0_r2/init/property_service.cpp#1102)
+минимум из 34 и 202604 равен 34. Если эти значения сохраняются при
+загрузке и поведение соответствует AOSP, ожидается предупреждение
+с неявными правами root. Фактический результат на телефоне неизвестен.
+
+У обеих служб отсутствует user и в независимом образе Neoteric 120951.
+В ELF nicmd найден импорт ds_change_user_cap, а в libdsutils.so есть
+импорты setgid, setuid и capset. В vendor.libdpmframework.so есть импорт
+setuid. Наличие символов не доказывает момент смены прав или целевой UID.
+Инструмент отклоняет обе формы диагностики, в том числе предупреждение
+при коде выхода 0. Оригинальный host_init_verifier по-прежнему возвращает
+1 на обоих наборах. Свойства API и полномочия процессов не изменялись.
+
 ## Найденное расхождение в media
 
 В контрольной системе init объявляет `media` с программой `mediaserver`. В Asteroids файл `mediaserver_dynamic.rc` выбирает отдельный сценарий по свойству **`ro.mediaserver.64b.enable`**. В [предыдущем сравнении](FRAMEWORK_CLIENTS.md) проверялось другое имя. По [исходникам init Android 17](https://github.com/LineageOS/android_system_core/blob/65d661b1a536701e8b118be4e9728d7b5ca727c9/init/init.cpp#L1126-L1208) обработка свойств предшествует загрузке сценариев. [Основной каталог init](https://github.com/LineageOS/android_system_core/blob/65d661b1a536701e8b118be4e9728d7b5ca727c9/init/init.cpp#L347-L369) и его подкаталог `hw` имеют разный порядок загрузки. Наличие двух файлов в `hw` само по себе не свидетельствует о попытке запустить обе программы.
