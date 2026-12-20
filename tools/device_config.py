@@ -11,11 +11,20 @@ NFC = "com.android.nfc_extras"
 LPA = "com.qualcomm.qti.lpa.uimlpalibrary"
 
 
-def plan(base, donor):
+def plan(base, donor, *, source="marble"):
     """Only derive values observed on the control. Do not copy any library."""
     if base["vendor"]["props"].get("ro.product.vendor.device") != "peridot":
         raise ValueError("device config requires peridot")
-    if donor["system"]["props"].get("ro.product.mod_device") != "marble_global":
+    if source == "asteroids":
+        from tools.nothing_ota import FRAMEWORK_HASHES
+        if {p: d.get("verified_sha256") for p, d in donor.items()} != FRAMEWORK_HASHES:
+            raise ValueError("unverified Asteroids framework")
+        for part in ("system", "product"):
+            props = donor[part]["props"]
+            if (props.get("ro.build.version.sdk"), props.get("ro.build.version.incremental"),
+                    props.get("ro.build.version.security_patch")) != ("37", "2612091815", "2026-12-01"):
+                raise ValueError("unexpected Asteroids build")
+    elif source != "marble" or donor["system"]["props"].get("ro.product.mod_device") != "marble_global":
         raise ValueError("unexpected donor")
     desired = {}
     base_product = base["product"]["props"]
@@ -33,6 +42,9 @@ def plan(base, donor):
             base["system"]["props"].get("ro.media.xml_variant.profiles") != "_cliffs_v0"):
         raise ValueError("unverified media profile")
     properties = {"system": {"ro.media.xml_variant.profiles": "_cliffs_v0"}, "product": desired}
+    if source == "asteroids":
+        from tools.init_pair import media_override
+        properties["system"].update(media_override(base, donor))
     mixed = {**donor, "vendor": base["vendor"], "odm": base["odm"]}
     observed = {path for record in mixed.values() for path in record["files"]}
     proposals = {}

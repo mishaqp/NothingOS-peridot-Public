@@ -14,6 +14,8 @@ class FrameworkTests(unittest.TestCase):
     A: android:sharedUserId(0x0101000b)="android.uid.system"
     E: overlay (line=7)
       A: android:targetPackage(0x01010000)="android"
+      A: android:requiredSystemPropertyName="ro.boot.example"
+      A: android:requiredSystemPropertyValue="enabled"
     E: uses-library (line=8)
       A: android:name(0x01010003)="lib.test"
     E: uses-library (line=9)
@@ -23,6 +25,7 @@ class FrameworkTests(unittest.TestCase):
       A: android:name(0x01010003)="org.codeaurora.intent.action.RADIO_POWER_STATE"
 """)
         self.assertEqual(manifest["required"], ["lib.test"])
+        self.assertTrue(manifest["conditional_overlay"])
         self.assertEqual(manifest["uid"], "android.uid.system")
         self.assertEqual(manifest["target"], "android")
         self.assertEqual(len(manifest["broadcasts"]), 1)

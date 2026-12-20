@@ -10,7 +10,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 
-from tools import init_audit, device_config, dex_references, privapp_audit
+from tools import init_audit, device_config, dex_references, privapp_audit, java_providers
 from tools.interface_research import Reader
 from tools.payload_extract import extract_partition, manifest, unpack_zip
 from tools.policy_preflight import FRAMEWORK, HARDWARE
@@ -27,7 +27,7 @@ MARKERS = ["com.nothing.camera.postproc", "vendor.cnce.hardware.facsvc", "vendor
                                             "security.cryptoeng", "stability", "thermal",
                                             "wifi.hostapd", "wifi.supplicant")]
 PROPS = {"ro.product.device", "ro.product.mod_device", "ro.media.xml_variant.profiles", "ro.zygote",
-         "ro.mediaserver.64bit",
+         "ro.mediaserver.64b.enable", "ro.mediaserver.64bit", "ro.build.version.sdk", "ro.build.version.incremental",
          "vendor.media.target_variant", "ro.vendor.qti.va_aosp.support", "ro.bluetooth.leaudio_offload.supported",
          "persist.bluetooth.leaudio_offload.disabled", "ro.vendor.localhbm.enable", "ro.build.type",
          "ro.build.version.security_patch", "ro.vendor.build.security_patch", "ro.control_privapp_permissions",
@@ -91,7 +91,7 @@ def manifest_summary(text):
     if not pkg:
         raise ValueError("missing package")
     result = {"pkg": pkg, "uid": field(sections[0][1], "sharedUserId"),
-              "target": "", "required": [], "broadcasts": [], "provided": [],
+              "target": "", "required": [], "optional": [], "broadcasts": [], "provided": [],
               "privileged": [], "requested": [], "unparsed_flags": 0, "sdk_excluded": [], "sdk_unknown": 0}
     for kind, attrs in sections:
         name = field(attrs, "name")
@@ -105,12 +105,16 @@ def manifest_summary(text):
                 result["privileged"].append(name)
         if kind == "overlay":
             result["target"] = field(attrs, "targetPackage")
+            if attrs.get("requiredSystemPropertyName") and attrs.get("requiredSystemPropertyValue"):
+                result["conditional_overlay"] = True
         if kind == "protected-broadcast" and name in BROADCASTS:
             result["broadcasts"].append(name)
         if kind == "library" and name:
             result["provided"].append(name)
         if kind == "uses-library" and name and not re.fullmatch(r"(?:false|(?:\(type 0x12\))?0x0+)", attrs.get("required", "")):
             result["required"].append(name)
+        elif kind == "uses-library" and name:
+            result["optional"].append(name)
     return result
 
 
@@ -199,6 +203,8 @@ def inspect_archive(reader, relative, prefix, part, work):
                 row.update(dex_markers(path, inspect_types=True))
             except (ValueError, RuntimeError, zipfile.BadZipFile):
                 row.update(dex=-1, markers=[])
+            if relative.startswith("framework/") and relative.endswith(".jar"):
+                row["java_dex"] = java_providers.dex_info(path)
         return row
 
 
@@ -227,7 +233,7 @@ def scan(image, part, work):
     if prefix is None:
         raise ValueError("partition root not found")
     props, archives, libraries = {}, {}, {}
-    failed, files, entries = [], [], []
+    failed, files, entries, java = [], [], [], []
     def listing(rel):
         return reader.list(prefix+"/"+rel) or []
     for rel in ("build.prop", "etc/build.prop"):
@@ -243,7 +249,9 @@ def scan(image, part, work):
             relative = folder+"/"+name
             if folder in ("etc/permissions", "etc/sysconfig") and name.endswith(".xml"):
                 try:
-                    xml_info(reader.read(prefix+"/"+relative), entries, libraries)
+                    raw = reader.read(prefix+"/"+relative)
+                    xml_info(raw, entries, libraries)
+                    java.extend(java_providers.collect(raw, relative))
                 except (ET.ParseError, ValueError):
                     failed.append(relative)
             paths = [relative]
@@ -259,7 +267,9 @@ def scan(image, part, work):
     if not files:
         raise ValueError("no inventory for "+part)
     return {"archives": archives, "failed": failed, "files": files, "props": props, "libraries": libraries,
-            "init": init_audit.scan(image, part), "privapp_entries": entries}
+            "init": init_audit.scan(image, part), "privapp_entries": entries,
+            "java_aliases": java_providers.aliases(reader, prefix) if part == "system" else {},
+            "java": java, "framework_listed": reader.list(prefix+"/framework") is not None}
 
 
 def packages(tree):
@@ -306,7 +316,7 @@ def signer_comparison(base, mixed):
             "core_incomplete": sorted(KEY_PACKAGES.intersection(ambiguous))}
 
 
-def compare(base, donor, property_output=None):
+def compare(base, donor, property_output=None, *, source="marble"):
     hardware = {p: base[p] for p in HARDWARE}
     mixed = {**donor, **hardware}
     control, ids, old, absent, conflicts = view(base)
@@ -346,9 +356,11 @@ def compare(base, donor, property_output=None):
     coverage["signer_comparison"] = signer_comparison(base, mixed)
     notice("APK coverage and current signer changes", coverage)
     notice("Retained overlay resource names", overlays)
-    notice("Java package deltas", {"new_required_library_gaps": sorted(new-old)[:18],
-            "new_configured_jar_gaps": sorted(missing-absent)[:15],
-            "conflicting_paths_by_partition": {part: sorted(k for k, v in data["libraries"].items()
+    path = Path(property_output).with_name("java-plan") if property_output else None
+    providers = java_providers.resolve(base, mixed, output=path)
+    notice("Java package deltas", {"providers": providers, "new_required_library_gaps": sorted(new-old)[:18],
+            "raw_jar_gaps_before_alias_resolution": sorted(missing-absent)[:15],
+            "distinct_xml_paths_by_partition": {part: sorted(k for k, v in data["libraries"].items()
                                                             if v is None)[:15] for part, data in mixed.items()},
             "changed_shared_uid_signer_groups": {u: p[:12] for u, p in problems.items() if conflicts.get(u)!=p},
             "new_missing_overlay_targets": sorted({r["target"] for _, _, r in packages(hardware)
@@ -375,12 +387,13 @@ def compare(base, donor, property_output=None):
     notice("Hardware related properties", {"differences": deltas,
             "retained": {part: hardware[part]["props"] for part in HARDWARE},
             "zygote": {p: d["props"].get("ro.zygote") for p, d in mixed.items()},
-            "mediaserver": {p: d["props"].get("ro.mediaserver.64bit") for p, d in mixed.items()}})
+            "mediaserver": {p: d["props"].get("ro.mediaserver.64b.enable") for p, d in mixed.items()}})
     notice("Platform privileged permissions XML coverage", privapp_audit.compare(base, mixed))
-    config = device_config.plan(base, donor)
+    config = device_config.plan(base, donor, source=source)
     notice("Peridot config correction", config)
     if property_output:
         device_config.stage_properties(config, property_output)
+    return config
 
 
 def run(role, archive, state, consume, property_output=None):

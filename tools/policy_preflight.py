@@ -205,6 +205,7 @@ def compile_policy(framework,target,work,output, *, conflicts=None):
                         "context":diagnostic_context(diagnostic,paths)}
                 if result["status"] == "compiled":
                     result["labels"] = audit(framework, target, compiled)
+                    result["binary_sha256"] = hashlib.sha256(compiled.read_bytes()).hexdigest()
                 if "neverallow check failed" in diagnostic or "neverallowx check failed" in diagnostic:
                     result["context"]["assertion_summary"] = assertion_summary(diagnostic, paths)
                     if conflicts is not None:

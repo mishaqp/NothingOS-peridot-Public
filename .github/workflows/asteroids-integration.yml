@@ -1,0 +1,67 @@
+name: Private Android 17 peridot integration
+on:
+  workflow_dispatch:
+  push:
+    branches: [research/peridot-policy]
+    paths: ['.github/workflows/asteroids-integration.yml', 'tools/pair_policy.py', 'tools/peridot_pair.py', 'tools/asteroids.py']
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [crdroid, neoteric]
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      LC_ALL: C
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare verified host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends e2fsprogs erofs-utils gzip lz4 flex m4 zstd openssl build-essential
+          w="$RUNNER_TEMP/port-tools"
+          bash tools/build_android_secilc.sh "$w"
+          cd "$w"
+          curl --retry 3 -fsSL --proto '=https' --proto-redir '=https' --max-filesize 500000 \
+            'https://raw.githubusercontent.com/aosp-mirror-neo/platform_external_avb/android-17.0.0_r1/avbtool.py' -o avbtool
+          echo '1aa6f2b462aa67aa3fdf488bee83ab517de8ad9d8228c7b45c35267ab2cf6781  avbtool' | sha256sum --check
+          chmod 700 avbtool
+          echo "$PWD" >> "$GITHUB_PATH"
+          sdk_tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          test -x "$sdk_tools/apksigner"
+          echo "$sdk_tools" >> "$GITHUB_PATH"
+      - name: Prepare verified full peridot control and three Nothing framework partitions
+        id: stage
+        run: |
+          test "$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')" -ge 26000000
+          python3 -m tools.peridot_pair stage "$RUNNER_TEMP/pair" --source '${{ matrix.source }}'
+      - name: Check OTA postinstall paths and mount types
+        if: always() && steps.stage.outcome == 'success'
+        run: python3 -m tools.peridot_pair postinstall "$RUNNER_TEMP/pair"
+      - name: Compile strict source delta and replay
+        if: always() && steps.stage.outcome == 'success'
+        run: python3 -m tools.peridot_pair policy "$RUNNER_TEMP/pair"
+      - name: Android 17 VINTF, APEX and peridot kernel
+        if: always() && steps.stage.outcome == 'success'
+        run: |
+          w="$RUNNER_TEMP/port-tools"
+          curl --retry 3 -fsSL --proto '=https' --proto-redir '=https' --max-filesize 546814715 \
+            'https://ci.android.com/builds/submitted/17174557/aosp_cf_x86_64_only_phone-userdebug/latest/raw/otatools.zip' -o "$w/otatools.zip"
+          echo "94a1d7e36851598f730ddba6521d1631928ba3190fa1a089336113ddfbb82ecd  $w/otatools.zip" | sha256sum --check
+          unzip -q "$w/otatools.zip" -d "$w/host"
+          python3 -m tools.peridot_pair vintf "$RUNNER_TEMP/pair"
+          python3 -m tools.vintf_preflight "$RUNNER_TEMP/pair/vintf" "$w/host"
+      - name: Compare retained ELF imports
+        if: always() && steps.stage.outcome == 'success'
+        run: python3 -m tools.peridot_pair abi "$RUNNER_TEMP/pair"
+      - name: Check APK, Java, init and device configuration on the reviewed crDroid inputs
+        if: always() && steps.stage.outcome == 'success' && matrix.source == 'crdroid'
+        run: python3 -m tools.peridot_pair framework "$RUNNER_TEMP/pair"
+      - name: Delete private inputs and inspection files
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/pair"
