@@ -25,6 +25,37 @@ READER_ERRORS = (ValueError, subprocess.TimeoutExpired, zipfile.BadZipFile)
 LIB_PATHS = LIBDIRS + ("/bionic", "/bootstrap")
 
 
+def global_indices(text, count):
+    """Prove VER_NDX_GLOBAL (1) on an ELF with DT_VERSYM but no DT_VERDEF.
+
+    bionic falls back to this index in find_verdef_version_index. Preserve
+    the separate strict name/version comparison even when this applies.
+    """
+    if ("(VERSYM)" not in text or "(VERDEF" in text or "Version definition section" in text):
+        return set()
+    header = re.search(r"Version symbols section '\.gnu\.version' contains (\d+) entries:", text)
+    if not header or int(header[1]) != count:
+        return set()
+    indices = set()
+    offset = 0
+    for line in text[header.end():].splitlines():
+        row = re.fullmatch(r"\s*([0-9a-f]+):\s+(.+)", line)
+        if not row:
+            if offset:
+                break
+            continue
+        if int(row[1], 16) != offset:
+            return set()
+        entries = re.findall(r"([0-9a-f]+)(h?)\s*\(([^()]*)\)", row[2])
+        if not 1 <= len(entries) <= 4 or re.sub(r"[0-9a-f]+h?\s*\([^()]*\)", "", row[2]).strip():
+            return set()
+        for value, hidden, name in entries:
+            if value == "1" and not hidden and name == "*global*":
+                indices.add(offset)
+            offset += 1
+    return indices if offset == count else set()
+
+
 def parse_elf(text):
     """Use .gnu.version_r indexes to attribute versioned imports to a DT_NEEDED file."""
     header = readelf(text)
@@ -51,6 +82,8 @@ def parse_elf(text):
     if not table:
         raise ValueError("missing dynamic symbol table")
     imports, exports = set(), set()
+    globals_ = global_indices(text, int(table[1]))
+    unversioned = []
     weak = rows = 0
     for line in text[table.end():].splitlines():
         row = line.split()
@@ -83,6 +116,8 @@ def parse_elf(text):
                     raise ValueError("unresolved ELF version index")
             imports.add((symbol, provider))
         else:
+            if rows-1 in globals_ and "@" not in symbol:
+                unversioned.append(symbol)
             # Foo@@V satisfies Foo and Foo@V; Foo@V alone is not the default.
             exports.add(symbol.replace("@@", "@"))
             if "@@" in symbol:
@@ -91,7 +126,7 @@ def parse_elf(text):
         raise ValueError("short dynamic symbol table")
     return {"abi": header["machine"]+":"+header["bits"], "needed": libraries,
             "soname": sonames[0] if sonames else None, "imports": sorted(imports),
-            "weak": weak, "exports": exports}
+            "weak": weak, "exports": exports, "no_verdef_globals": unversioned}
 
 
 def inspect_file(reader, path, work):
@@ -132,6 +167,7 @@ def service_inputs(images, work, stats):
             elf = inspect_file(reader, candidate, work)
             if elf:
                 elf.pop("exports")
+                elf.pop("no_verdef_globals", None)
                 services[path] = elf
                 break
         else:
@@ -190,9 +226,13 @@ def requirements(consumers):
 
 def record(index, elf, apex, wanted):
     name = elf["soname"]
-    relevant = {s for s in elf["exports"] if s.split("@", 1)[0] in wanted[name]}
+    selected = wanted[name]
+    if name == "libbinder_shim.so":
+        selected = selected | wanted.get("libbinder.so", set())
+    relevant = {s for s in elf["exports"] if s.split("@", 1)[0] in selected}
     index.setdefault(elf["abi"], {}).setdefault(name, []).append(
-        {"apex": apex, "exports": sorted(relevant)})
+        {"apex": apex, "exports": sorted(relevant),
+         "no_verdef_globals": sorted(relevant.intersection(elf.get("no_verdef_globals", [])))})
 
 
 def hardware(images, work, stats):
@@ -208,7 +248,7 @@ def hardware(images, work, stats):
         for path, elf, apex in providers(image, part, needed, work, stats):
             found.append((elf, apex))
             if (elf["abi"], elf["soname"]) in direct:
-                consumers[path] = {k: v for k, v in elf.items() if k != "exports"}
+                consumers[path] = {k: v for k, v in elf.items() if k not in ("exports", "no_verdef_globals")}
                 stats["hardware_clients"] += 1
     wanted = requirements(consumers)
     retained = {}
@@ -284,6 +324,8 @@ def lookup(index):
             symbols = set.union(*exports)
             result[abi, name] = {
                 "any": symbols, "all": set.intersection(*exports),
+                "global": set.intersection(*(set(e.get("no_verdef_globals", [])) & exp
+                                             for e, exp in zip(entries, exports))),
                 "bare": {s.split("@", 1)[0] for s in symbols},
                 "apex": set().union(*(e for e, item in zip(exports, entries) if item["apex"]))}
     return result
@@ -309,6 +351,18 @@ def compare(consumers, retained, original, donor):
             matched = [k for k in targets if k in base and symbol in base[k]["any"]]
             if not matched:
                 totals["unresolved_in_control"] += 1
+                # Supplemental evidence for strict misses only. Never excuse
+                # a lost export or assume that a linker namespace is visible.
+                bare = symbol.split("@", 1)[0]
+                shim = (abi, "libbinder_shim.so")
+                if (owner == "libbinder.so" and shim[1] in client["needed"] and shim in hw
+                        and symbol in hw[shim]["all"]):
+                    totals["strict_miss_retained_binder_shim"] += 1
+                elif (owner and (abi, owner) in base and (abi, owner) in mixed
+                      and bare in base[abi, owner]["global"] and bare in mixed[abi, owner]["global"]):
+                    totals["strict_miss_global_in_both"] += 1
+                else:
+                    totals["strict_miss_unexplained"] += 1
                 continue
             if len(matched) != 1 or symbol not in base[matched[0]]["all"]:
                 totals["ambiguous_control"] += 1

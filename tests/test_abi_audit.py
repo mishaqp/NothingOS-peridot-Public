@@ -45,6 +45,39 @@ def review(donor, control=None, retained=None, versioned=True):
 
 
 class AbiAuditTests(unittest.TestCase):
+    def test_require_complete_version_table_and_absent_verdef(self):
+        table = """(VERSYM)
+Version symbols section '.gnu.version' contains 6 entries:
+  Addr: 0x0000  Offset: 0x0100  Link: 5 (.dynsym)
+  000: 0 (*local*) 2 (V1) 3 (V1) 1 (*global*)
+  004: 2h(V2) 1 (*global*)
+"""
+        self.assertEqual(audit.global_indices(table, 6), {3, 5})
+        for value in (table+"(VERDEF)", table.replace("004:", "005:"), table[:-13],
+                      table.replace("VERSYM", "UNKNOWN")):
+            self.assertFalse(audit.global_indices(value, 6))
+        elf = audit.parse_elf(HEADER.replace("entry@@API", "plain")+table)
+        self.assertEqual(elf["no_verdef_globals"], ["plain"])
+
+    def test_global_evidence_does_not_change_exact_version_verdict(self):
+        bare = provider("private_call")
+        bare[ABI]["libapi.so"][0]["no_verdef_globals"] = ["private_call"]
+        counts = review(bare, control=bare)["counts"]
+        self.assertEqual(counts["strict_miss_global_in_both"], 1)
+        self.assertEqual(counts["unresolved_in_control"], 1)
+        self.assertEqual(review(bare)["counts"]["candidate_losses"], 1)
+        self.assertEqual(review({}, control=bare)["counts"]["strict_miss_unexplained"], 1)
+
+    def test_binder_shim_requires_exact_version_and_direct_dependency(self):
+        client = {"abi": ABI, "imports": [("fn@VERSION", "libbinder.so")],
+                  "needed": ["libbinder.so"], "weak": 0}
+        def check(name):
+            return audit.compare({"qms": client}, provider(name, name="libbinder_shim.so"), {}, {})["counts"]
+        self.assertEqual(check("fn@VERSION")["strict_miss_unexplained"], 1)
+        client["needed"].append("libbinder_shim.so")
+        self.assertEqual(check("fn")["strict_miss_unexplained"], 1)
+        self.assertEqual(check("fn@VERSION")["strict_miss_retained_binder_shim"], 1)
+
     def test_android_gnu_ifunc_type_does_not_shift_binding_or_version_columns(self):
         expected = audit.parse_elf(HEADER)
         android = HEADER.replace("FUNC", "<OS specific>: 10")
