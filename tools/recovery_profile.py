@@ -45,39 +45,54 @@ def _files(image):
     return ramdisk.regular_files(raw)
 
 
+def _read_certificate(pem, issues):
+    """Keep the observed SPKI separate from acceptance by the Android 17 policy."""
+    if pem.count(b"-----BEGIN CERTIFICATE-----") != 1 or pem.count(b"-----END CERTIFICATE-----") != 1:
+        raise ValueError("invalid certificate format")
+    info = ramdisk.openssl(["x509", "-noout", "-text"], pem)
+    signatures = re.findall(rb"^ +Signature Algorithm: (.+)$", info, re.M)
+    if len(signatures) != 2 or signatures[0] != signatures[1]:
+        issues.add("unconfirmed_recovery_certificate_signature")
+    elif signatures[0] in (b"md5WithRSAEncryption", b"sha1WithRSAEncryption"):
+        # Recovery has a legacy compatibility path. It is not acceptable for the port.
+        issues.add("legacy_recovery_certificate_signature")
+    elif signatures[0] not in (b"sha256WithRSAEncryption", b"ecdsa-with-SHA256"):
+        issues.add("unsupported_recovery_certificate_signature")
+    pub = ramdisk.openssl(["x509", "-pubkey", "-noout"], pem)
+    desc = ramdisk.openssl(["pkey", "-pubin", "-noout", "-text"], pub)
+    key_types = re.findall(rb"^ +Public Key Algorithm: (.+)$", info, re.M)
+    rsa = (key_types == [b"rsaEncryption"] and re.search(rb"^Public-Key: \((2048|4096) bit\)", desc)
+           and re.search(rb"^Exponent: (3|65537) ", desc, re.M))
+    ec = (key_types == [b"id-ecPublicKey"] and desc.startswith(b"Public-Key: (256 bit)")
+          and b"ASN1 OID: prime256v1" in desc)
+    if not rsa and not ec:
+        issues.add("unsupported_recovery_certificate_key")
+    return ramdisk.public_key_hash(pub)
+
+
 def _certificates(blob):
     """Match the canonical PEM name filter used by recovery and update_engine."""
     if len(blob) > 4*MIB:
         raise ValueError("oversized certificate store")
-    keys = set()
+    keys, issues = set(), set()
     with zipfile.ZipFile(io.BytesIO(blob)) as archive:
         entries = archive.infolist()
-        if len(entries) > 64 or len(set(archive.namelist())) != len(entries):
+        if (len(entries) > 64 or len(set(archive.namelist())) != len(entries)
+                or any(item.orig_filename != item.filename for item in entries)):
             raise ValueError("ambiguous certificate store")
         for entry in entries:
             if not entry.filename.endswith("x509.pem"):
                 continue
-            if (not 0 < entry.file_size <= 65536 or entry.orig_filename != entry.filename
-                    or entry.flag_bits & 1 or entry.compress_type not in (0, 8)):
-                raise ValueError("invalid certificate entry")
-            pem = archive.read(entry)
-            if pem.count(b"-----BEGIN CERTIFICATE-----") != 1:
-                raise ValueError("invalid certificate format")
-            info = ramdisk.openssl(["x509", "-noout", "-text"], pem)
-            # Pinned Android 17 verifier accepts a limited set of key and digest types.
-            # Do not accept the legacy digests also recognized by some recoveries.
-            if not re.search(rb"^ +Signature Algorithm: (?:sha256WithRSAEncryption|ecdsa-with-SHA256)$",
-                             info, re.M):
-                raise ValueError("unsupported certificate signature")
-            pub = ramdisk.openssl(["x509", "-pubkey", "-noout"], pem)
-            desc = ramdisk.openssl(["pkey", "-pubin", "-noout", "-text"], pub)
-            rsa = (re.search(rb"^Public-Key: \((2048|4096) bit\)", desc)
-                   and re.search(rb"^Exponent: (3|65537) ", desc, re.M))
-            ec = desc.startswith(b"Public-Key: (256 bit)") and b"ASN1 OID: prime256v1" in desc
-            if not rsa and not ec:
-                raise ValueError("unsupported certificate public key")
-            keys.add(ramdisk.public_key_hash(pub))
-    return keys
+            if not 0 < entry.file_size <= 65536 or entry.flag_bits & 1 or entry.compress_type not in (0, 8):
+                issues.add("invalid_recovery_certificate_entry")
+                continue
+            try:
+                keys.add(_read_certificate(archive.read(entry), issues))
+            except (ValueError, subprocess.SubprocessError):
+                issues.add("malformed_recovery_certificate")
+    if not keys and not issues:
+        issues.add("no_recovery_x509_pem_entries")
+    return keys, issues
 
 
 def _properties(files):
@@ -143,20 +158,27 @@ def _inventory(files, spki, issues):
             issues.add("unconfirmed_"+name)
     if not set(props.get("ro.ota.allow_downgrade", [])) <= {"0", "false"}:
         issues.add("unsafe_downgrade_setting")
-    keys = set()
+    keys, store_issues = set(), set()
     if STORE in files:
         try:
-            keys = _certificates(files[STORE])
-        except (ValueError, zipfile.BadZipFile, subprocess.SubprocessError, OSError, zlib.error):
-            issues.add("unreadable_recovery_store")
+            keys, store_issues = _certificates(files[STORE])
+        except (ValueError, zipfile.BadZipFile, NotImplementedError, OSError, EOFError, zlib.error):
+            store_issues.add("unreadable_recovery_store")
+    else:
+        store_issues.add("missing_recovery_store")
+    issues.update(store_issues)
     if ramdisk.TEST_SPKI in keys:
         issues.add("public_test_key_in_otacerts")
-    if not keys:
+    if store_issues:
+        # An unreadable or rejected entry invalidates the entire set. Do not claim
+        # absence of the OTA key when the store could not be fully evaluated.
         issues.add("missing_usable_recovery_keys")
-    if spki not in keys:
+    elif spki not in keys:
         issues.add("ota_key_absent_from_recovery_store")
     return {"programs": programs, "scripts_checked": scripts, "properties": props,
-            "ota_key_count": len(keys), "ota_key_in_store": spki in keys}
+            "observed_ota_spki": spki in keys, "parsed_key_count": len(keys),
+            "ota_key_count": None if store_issues else len(keys),
+            "ota_key_in_store": None if store_issues else spki in keys}
 
 
 def _storage(work, files, issues):

@@ -57,19 +57,63 @@ class RecoveryProfileTests(unittest.TestCase):
         self.assertNotIn("unknown-private-value", json.dumps(result))
         files["wrong/otacerts.zip"] = files.pop(profile.STORE)
         files[profile.STORE] = cert_zip([("other.pem", self.pem)])
-        self.assertFalse(profile._inventory(files, self.spki, issues)["ota_key_in_store"])
-        self.assertIn("ota_key_absent_from_recovery_store", issues)
+        self.assertIsNone(profile._inventory(files, self.spki, issues)["ota_key_in_store"])
+        self.assertIn("no_recovery_x509_pem_entries", issues)
+        self.assertNotIn("ota_key_absent_from_recovery_store", issues)
 
-    def test_bad_store_and_weak_digest_do_not_fall_back_to_another_key(self):
-        for other in (b"not a PEM", self.pem+self.pem, trust.openssl(
-                "req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
-                "-x509", "-nodes", "-sha384", "-subj", "/CN=fixture",
-                "-keyout", "/dev/null", "-days", "1", data=b"")):
+    def test_missing_corrupt_and_mismatched_store_are_distinct(self):
+        for data, reason in ((None, "missing_recovery_store"), (b"bad zip", "unreadable_recovery_store"),
+                             (cert_zip([("x509.pem", b"")]), "invalid_recovery_certificate_entry")):
+            issues = set()
+            files = sample_files(data)
+            if data is None:
+                del files[profile.STORE]
+            result = profile._inventory(files, self.spki, issues)
+            self.assertIsNone(result["ota_key_count"])
+            self.assertIsNone(result["ota_key_in_store"])
+            self.assertEqual(issues, {reason, "missing_usable_recovery_keys"})
+        issues = set()
+        result = profile._inventory(sample_files(self.store), "0"*64, issues)
+        self.assertIs(result["ota_key_in_store"], False)
+        self.assertEqual(issues, {"ota_key_absent_from_recovery_store"})
+
+    def test_malformed_pem_invalidates_even_a_matching_store(self):
+        for other in (b"not a PEM", self.pem+self.pem):
             store = cert_zip([("good.x509.pem", self.pem), ("bad.x509.pem", other)])
             issues = set()
             result = profile._inventory(sample_files(store), self.spki, issues)
-            self.assertFalse(result["ota_key_in_store"])
-            self.assertIn("unreadable_recovery_store", issues)
+            self.assertTrue(result["observed_ota_spki"])
+            self.assertIsNone(result["ota_key_in_store"])
+            self.assertEqual(issues, {"malformed_recovery_certificate", "missing_usable_recovery_keys"})
+
+    def test_unacceptable_certificate_algorithms_do_not_imply_absent_key(self):
+        for curve, digest, reason in (
+                ("prime256v1", "-sha384", "unsupported_recovery_certificate_signature"),
+                ("secp384r1", "-sha256", "unsupported_recovery_certificate_key")):
+            other = trust.openssl("req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:"+curve,
+                                  "-x509", "-nodes", digest, "-subj", "/CN=fixture",
+                                  "-keyout", "/dev/null", "-days", "1", data=b"")
+            spki = ramdisk.certificate(other)["spki_sha256"]
+            store = cert_zip([("key.x509.pem", other)])
+            issues = set()
+            result = profile._inventory(sample_files(store), spki, issues)
+            self.assertTrue(result["observed_ota_spki"])
+            self.assertIsNone(result["ota_key_in_store"])
+            self.assertEqual(issues, {reason, "missing_usable_recovery_keys"})
+
+    def test_legacy_digest_cannot_hide_a_public_test_key(self):
+        pub = ramdisk.openssl(["x509", "-pubkey", "-noout"], self.pem)
+        desc = (b"    Signature Algorithm: sha1WithRSAEncryption\n"
+                b"    Public Key Algorithm: rsaEncryption\n"
+                b"    Signature Algorithm: sha1WithRSAEncryption\n")
+        key = b"Public-Key: (2048 bit)\nExponent: 65537 (0x10001)\n"
+        with patch.object(ramdisk, "openssl", side_effect=[desc, pub, key]), \
+                patch.object(ramdisk, "public_key_hash", return_value=ramdisk.TEST_SPKI):
+            issues = set()
+            result = profile._inventory(sample_files(self.store), self.spki, issues)
+        self.assertIsNone(result["ota_key_in_store"])
+        self.assertIn("legacy_recovery_certificate_signature", issues)
+        self.assertIn("public_test_key_in_otacerts", issues)
 
     def test_signature_skip_marker_in_library_blocks_matching_store(self):
         issues = set()
@@ -79,7 +123,7 @@ class RecoveryProfileTests(unittest.TestCase):
         self.assertTrue(result["ota_key_in_store"])
         self.assertIn("payload_verification_skip_marker", issues)
 
-    @patch.object(profile, "_certificates", return_value={ramdisk.TEST_SPKI})
+    @patch.object(profile, "_certificates", return_value=({ramdisk.TEST_SPKI}, set()))
     def test_untrusted_certificate_mismatched_paths_and_risky_hooks(self, unused):
         files = sample_files(self.store)
         files["other/update_engine_sideload"] = files.pop(profile.ENGINE)

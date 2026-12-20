@@ -58,7 +58,8 @@ def validate(meta, pin):
 
 def source(work, role, archive=None):
     pin = SOURCES[role]
-    if archive is None:
+    downloaded = archive is None
+    if downloaded:
         archive = work/"source.zip"
         download(pin.url, archive, pin.size, pin.sha)
     if archive.is_symlink() or archive.stat().st_size != pin.size:
@@ -76,7 +77,7 @@ def source(work, role, archive=None):
     if not result["self_consistent"] or (pin.key and not bound):
         raise ValueError("failed signature check or unexpected signer")
     payload.unlink()
-    if archive == work/"source.zip":
+    if downloaded:
         archive.unlink()
     for part in DYNAMIC | {"boot", "recovery", "vendor_boot"}:
         if not (work/(part+".img")).is_file():
