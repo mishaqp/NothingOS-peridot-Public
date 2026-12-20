@@ -1,6 +1,12 @@
 name: Private Android 17 peridot integration
 on:
   workflow_dispatch:
+    inputs:
+      source:
+        description: Signed peridot control for the comparison
+        type: choice
+        options: [crdroid, neoteric]
+        default: crdroid
   push:
     branches: [research/peridot-policy]
     paths: ['.github/workflows/asteroids-integration.yml', 'tools/pair_policy.py', 'tools/peridot_pair.py', 'tools/asteroids.py']
@@ -11,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        source: [crdroid, neoteric]
+        source: ["${{ inputs.source == 'neoteric' && 'neoteric' || 'crdroid' }}"]
     runs-on: ubuntu-latest
     timeout-minutes: 75
     env:
@@ -32,9 +38,12 @@ jobs:
           echo '1aa6f2b462aa67aa3fdf488bee83ab517de8ad9d8228c7b45c35267ab2cf6781  avbtool' | sha256sum --check
           chmod 700 avbtool
           echo "$PWD" >> "$GITHUB_PATH"
-          sdk_tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
-          test -x "$sdk_tools/apksigner"
-          echo "$sdk_tools" >> "$GITHUB_PATH"
+          curl --retry 3 -fsSL --proto '=https' --proto-redir '=https' --max-filesize 66135704 \
+            'https://dl.google.com/android/repository/build-tools_r37_linux.zip' -o build-tools.zip
+          echo '01af179347cbcd9c208b7f8171f7b21f6dd1d2f85bcd15e88caa51d5d7b86060  build-tools.zip' | sha256sum --check
+          unzip -q build-tools.zip
+          test -x android-37.0/apksigner && test -x android-37.0/dexdump
+          echo "$PWD/android-37.0" >> "$GITHUB_PATH"
       - name: Prepare verified full peridot control and three Nothing framework partitions
         id: stage
         run: |
@@ -61,7 +70,9 @@ jobs:
         run: python3 -m tools.peridot_pair abi "$RUNNER_TEMP/pair"
       - name: Check APK, Java, init and device configuration on the reviewed crDroid inputs
         if: always() && steps.stage.outcome == 'success' && matrix.source == 'crdroid'
-        run: python3 -m tools.peridot_pair framework "$RUNNER_TEMP/pair"
+        run: |
+          python3 -m tools.nothing_services "$RUNNER_TEMP/pair/asteroids"
+          python3 -m tools.peridot_pair framework "$RUNNER_TEMP/pair"
       - name: Delete private inputs and inspection files
         if: always()
         run: rm -rf "$RUNNER_TEMP/pair"

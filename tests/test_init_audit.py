@@ -126,3 +126,38 @@ class InitAuditTests(unittest.TestCase):
         new = {"/etc/init/a.rc": b"on boot\n    enable fp\n"}
         counts, _ = compare(old, new, hw)
         self.assertEqual(counts["hardware_trigger_lost"], 1)
+
+    def test_onrestart_cannot_restore_a_lost_start(self):
+        hardware = {"/etc/init/hal.rc": b"service camera /vendor/bin/camera\n    critical\n"
+                    b"    disabled\n    interface aidl hw.Camera/default\n"}
+        old = {"/etc/init/init.rc": b"on boot\n    start camera\n"}
+        changed = {"/etc/init/init.rc": b"service observer /system/bin/observer\n"
+                   b"    onrestart start camera\n    onrestart interface_start aidl/hw.Camera/default\n"}
+        counts, _ = compare(old, changed, hardware)
+        for key in ("hardware_trigger_lost", "critical_trigger_lost", "hardware_restart_only"):
+            self.assertEqual(counts[key], 1)
+
+    def test_starts_guarded_by_properties_remain_distinct_from_events(self):
+        files = {"/etc/init/c.rc": b"service sxr /vendor/bin/not-listed\n    disabled\n"
+                 b"on property:sys.example=1\n    start sxr\n"}
+        counts, notices = compare({}, files)
+        self.assertEqual(counts["conditional_missing_binary"], 1)
+        self.assertNotIn("sys.example", notices)
+        files["/etc/init/c.rc"] += b"on boot\n    start sxr\n"
+        counts, _ = compare({}, files)
+        self.assertEqual(counts["conditional_missing_binary"], 0)
+
+    def test_only_exact_verified_mount_aliases_extend_inventory(self):
+        parts = {p: scan(p, {}) for p in audit.PARTITIONS}
+        parts["system_ext"]["files"] = ["/system_ext/bin/tcmd"]
+        parts["odm"]["files"] = ["/odm/bin/hw/gnss"]
+        parts["system"]["aliases"] = {"/system/system_ext": "/wrong", "/system/vendor": "/vendor"}
+        files = audit.inventory(parts)[2]
+        self.assertNotIn("/system/system_ext/bin/tcmd", files)
+        self.assertNotIn("/system/vendor/odm/bin/hw/gnss", files)
+        parts["system"]["aliases"]["/system/system_ext"] = "/system_ext"
+        parts["vendor"]["aliases"] = {"/vendor/odm": "/odm"}
+        files = audit.inventory(parts)[2]
+        self.assertIn("/system/system_ext/bin/tcmd", files)
+        self.assertIn("/system/vendor/odm/bin/hw/gnss", files)
+        self.assertNotIn("/system/product/bin/tcmd", files)

@@ -54,6 +54,10 @@ def parse_elf(text):
     weak = rows = 0
     for line in text[table.end():].splitlines():
         row = line.split()
+        # GNU readelf may spell STT_GNU_IFUNC as three tokens on Android ELF.
+        # Normalize the type column only, keeping binding and version indexes intact.
+        if row[3:6] == ["<OS", "specific>:", "10"]:
+            row[3:6] = ["IFUNC"]
         if not row or not row[0].endswith(":") or not row[0][:-1].isdigit():
             if rows:
                 break

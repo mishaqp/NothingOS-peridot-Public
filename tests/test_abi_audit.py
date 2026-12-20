@@ -45,6 +45,14 @@ def review(donor, control=None, retained=None, versioned=True):
 
 
 class AbiAuditTests(unittest.TestCase):
+    def test_android_gnu_ifunc_type_does_not_shift_binding_or_version_columns(self):
+        expected = audit.parse_elf(HEADER)
+        android = HEADER.replace("FUNC", "<OS specific>: 10")
+        self.assertEqual(audit.parse_elf(android), expected)
+        self.assertEqual(audit.parse_elf(HEADER.replace("FUNC", "IFUNC")), expected)
+        hidden = android.replace("PROTECTED 10 entry@@API", "HIDDEN 10 entry@@API")
+        self.assertEqual(audit.parse_elf(hidden)["exports"], {"entry@LEGACY"})
+
     def test_import_owner_from_version_index(self):
         elf = audit.parse_elf(HEADER)
         self.assertEqual(elf["abi"], ABI)

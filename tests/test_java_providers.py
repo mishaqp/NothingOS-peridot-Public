@@ -77,6 +77,18 @@ class JavaProvidersTests(unittest.TestCase):
         self.mixed["system"]["archives"]["framework/location.jar"] = {}
         self.assertEqual(java.resolve(self.base, self.mixed)[LIB]["status"], "unresolved")
 
+    def test_completed_normalization_requires_no_new_edits(self):
+        from tools.peridot_pair import java_inputs
+        declare(self.mixed, STALE)
+        raw = f'<permissions><library name="{LIB}" file="{STALE}" /></permissions>'.encode()
+        with tempfile.TemporaryDirectory() as work, patch("tools.peridot_pair.Reader") as reader:
+            directory = Path(work)/"private"
+            java.resolve(self.base, self.mixed, directory)
+            reader.return_value.read.return_value = raw
+            self.assertEqual(java_inputs(Path(work), self.mixed, directory), 1)
+            result = directory/"xml/system_ext/etc/permissions/library1.xml"
+            self.assertEqual(result.read_bytes(), raw.replace(STALE.encode(), JAR.encode()))
+
     def test_require_absolute_link_in_verified_image(self):
         alt = "/system"+JAR
         declare(self.mixed, alt)

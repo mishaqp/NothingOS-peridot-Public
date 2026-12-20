@@ -70,7 +70,7 @@ def self_tests(reader, part, root):
     """Track only exec_start names in the zygote64 self-test branch."""
     location = TEST_IMPORTS[part][1].replace("${ro.zygote}", "zygote64")
     data = reader.read(root + location.removeprefix("/"+part)) or b""
-    return sorted(set(re.findall(r"^\s*exec_start\s+(boringssl_self_test[a-z0-9_]+)\b",
+    return sorted(set(re.findall(r"^\s*exec_start\s+(boringssl_self_test(?:_apex)?(?:32|64)(?:_vendor)?)\b",
                                  data.decode(errors="replace"), re.M)))
 
 

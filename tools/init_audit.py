@@ -125,6 +125,7 @@ def scan(image: Path, part: str) -> dict:
         if names is None:
             continue
         if directory.startswith("etc/init") and "selectors" not in result:
+            init_root = root
             result["selectors"] = init_pair.properties(reader, part, root)
             if part == "system":
                 result["media_inputs"] = init_pair.media_inputs(reader, root)
@@ -158,8 +159,7 @@ def scan(image: Path, part: str) -> dict:
                 for target in re.findall(rb"^\s*@include\s+(\S+)", raw, re.M):
                     reference(result, "seccomp", target.decode(errors="replace"))
     if part in init_pair.TEST_IMPORTS and result.get("selectors", {}).get("self_test_import"):
-        root = next(r for r in roots if reader.list(r+"/etc/init") is not None)
-        result["self_tests"] = init_pair.self_tests(reader, part, root)
+        result["self_tests"] = init_pair.self_tests(reader, part, init_root)
     result["refs"] = [list(r) for r in sorted(set(map(tuple, result["refs"])))]
     return result
 

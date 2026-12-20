@@ -7,7 +7,7 @@ import shutil
 import tempfile
 
 from tools import abi_audit, asteroids, framework_audit, pair_policy, peridot_source, policy_preflight as policy
-from tools import init_pair, java_providers, recovery_budget, vintf_inputs
+from tools import asteroids_props, init_pair, java_providers, recovery_budget, vintf_inputs
 from tools.compare_ota import digest
 from tools.interface_research import Reader
 from tools.nothing_ota import FRAMEWORK_HASHES
@@ -108,8 +108,13 @@ def java_inputs(images, mixed, directory):
         entries = [e for e in mixed[part]["java"] if e["source"] != relative]
         entries.extend(java_providers.collect(data, relative))
         mixed = {**mixed, part: {**mixed[part], "java": entries}}
-        if data != updated or java_providers.rewrite(data, relative, part, mixed) != data:
-            raise ValueError("Java normalization did not stabilize")
+        if data != updated:
+            raise ValueError("Java normalization readback differs")
+    # rewrite deliberately rejects a no-op. Check the postcondition on the complete tree.
+    remaining = java_providers.resolve(mixed, mixed)
+    if any(remaining[name]["status"] != "single" or remaining[name]["replacements"]
+           for name in plan["changes"]):
+        raise ValueError("Java normalization did not stabilize")
     return len(paths)
 
 
@@ -130,6 +135,8 @@ def framework(work):
         raise ValueError("incomplete framework inventory")
     if media != "true" or count != 2 or not (work/"java-plan/peridot-nfc.mk").is_file():
         raise ValueError("peridot Java or media inputs require review")
+    notice("Verified private property readback",
+           asteroids_props.stage(images, config, work/"property-inputs"))
 
 
 def abi(work):
