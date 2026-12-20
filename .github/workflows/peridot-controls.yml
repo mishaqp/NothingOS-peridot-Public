@@ -1,0 +1,39 @@
+name: Compare verified peridot recovery and policy controls
+on:
+  workflow_dispatch:
+  push:
+    branches: [research/peridot-policy]
+    paths: ['.github/workflows/peridot-controls.yml', 'tools/peridot_source.py', 'tools/recovery_profile.py']
+permissions:
+  contents: read
+jobs:
+  control:
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [lineage, pixelos, crdroid, neoteric]
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    env:
+      LC_ALL: C
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openssl e2fsprogs erofs-utils gzip lz4 flex m4 build-essential
+          w="$RUNNER_TEMP/port-control-tools"
+          bash tools/build_android_secilc.sh "$w"
+          cd "$w"
+          curl --retry 3 -fsSL --proto '=https' --proto-redir '=https' --max-filesize 500000 \
+            'https://raw.githubusercontent.com/aosp-mirror-neo/platform_external_avb/android-17.0.0_r1/avbtool.py' -o avbtool
+          echo '1aa6f2b462aa67aa3fdf488bee83ab517de8ad9d8228c7b45c35267ab2cf6781  avbtool' | sha256sum --check
+          chmod 700 avbtool
+          echo "$PWD" >> "$GITHUB_PATH"
+      - name: Validate signed control and evaluate without installation
+        run: |
+          test "$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')" -ge 21000000
+          python3 -m unittest discover -s tests -p test_recovery_profile.py -v
+          TMPDIR="$RUNNER_TEMP" python3 -m tools.peridot_source '${{ matrix.source }}'
