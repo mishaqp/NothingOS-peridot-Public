@@ -1,0 +1,48 @@
+name: Check Nothing OTA delivery and peridot catalog
+on:
+  workflow_dispatch:
+  push:
+    branches: [research/peridot-policy]
+    paths: ['.github/workflows/release-evidence.yml', 'tools/nothing_ota.py', 'tools/lineage_discovery.py']
+permissions:
+  contents: read
+jobs:
+  lineage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m tools.lineage_discovery
+  nothing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [november, december]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check published Google-hosted OTA signatures and framework hashes
+        env:
+          RELEASE: ${{ matrix.version }}
+        run: |
+          set -eu
+          umask 077
+          w=$(mktemp -d "$RUNNER_TEMP/ota-evidence.XXXXXXXX")
+          trap 'rm -rf "$w"' EXIT
+          id=0a761e3e7886d850d68993c8db576366ec4b05e9
+          max_bytes=8589934592
+          flags=()
+          if [ "$RELEASE" = december ]; then
+            id=58fd000f2b9c3c438daf88cfbd7ed4cf2f1c4289
+            max_bytes=337734653
+            flags=(--december)
+          fi
+          curl --disable -fsS --proto '=https' --max-filesize "$max_bytes" --max-time 1800 --retry 2 \
+            "https://android.googleapis.com/packages/ota-api/package/$id.zip" -o "$w/ota.zip"
+          if [ "$RELEASE" = december ]; then test "$(stat -c %s "$w/ota.zip")" = "$max_bytes"; fi
+          python3 -m tools.nothing_ota "$w/ota.zip" "${flags[@]}"
