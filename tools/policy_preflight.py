@@ -181,7 +181,7 @@ def diagnostic_context(diagnostic, paths):
             "lines": len(diagnostic.splitlines())}
 
 
-def compile_policy(framework,target,work,output, *, conflicts=None):
+def compile_policy(framework,target,work,output, *, conflicts=None, on_strict_compile=None):
     try:
         paths,version,genfs,extras=select_inputs(framework,target)
     except (OSError,ValueError) as e:
@@ -206,6 +206,8 @@ def compile_policy(framework,target,work,output, *, conflicts=None):
                 if result["status"] == "compiled":
                     result["labels"] = audit(framework, target, compiled)
                     result["binary_sha256"] = hashlib.sha256(compiled.read_bytes()).hexdigest()
+                    if on_strict_compile is not None and result["labels"].get("passed"):
+                        on_strict_compile(compiled)
                 if "neverallow check failed" in diagnostic or "neverallowx check failed" in diagnostic:
                     result["context"]["assertion_summary"] = assertion_summary(diagnostic, paths)
                     if conflicts is not None:

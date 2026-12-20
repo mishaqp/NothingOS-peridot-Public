@@ -5,7 +5,7 @@ from pathlib import Path
 import shutil
 import tempfile
 
-from tools import policy_preflight as policy
+from tools import policy_boot, policy_preflight as policy
 from tools.genfs_adaptation import reconcile
 from tools.policy_conflicts import REVIEWED, deny_fragment
 from tools.policy_sources import DECL, PUBLIC
@@ -39,6 +39,7 @@ def tighten(tree):
 def build(work, control, donor):
     """Separate control, stricter control and combined build. No output partition."""
     report = {"flash_allowed": False, "runtime_verified": False, "hardware_image_created": False}
+    report["original_cache"] = policy_boot.originals(work, control, donor)
     with tempfile.TemporaryDirectory(dir=work) as directory:
         scratch = Path(directory)
         base = scratch/"target"
@@ -96,9 +97,14 @@ def build(work, control, donor):
                 target.write_bytes(data)
                 shutil.copyfile(target, replay/name)
                 changed[str(name)] = hashlib.sha256(data).hexdigest()
-        rebuilt = policy.compile_policy(replay, replay, work, scratch/"replay.json")
+        def verify_cache(compiled):
+            report["cache_readback"] = policy_boot.rehearse(replay, compiled, trial, scratch/"cache")
+        rebuilt = policy.compile_policy(replay, replay, work, scratch/"replay.json",
+                                        on_strict_compile=verify_cache)
         if (rebuilt["status"] != "compiled" or rebuilt.get("labels") != report["labels"]
                 or rebuilt["inputs"] != trial["inputs"] or rebuilt.get("binary_sha256") != trial["binary_sha256"]):
             raise ValueError("policy replay failed")
+        if "cache_readback" not in report:
+            raise ValueError("missing verified cache")
         report.update(replayed=True, input_delta=changed, binary_sha256=trial["binary_sha256"])
     return report
