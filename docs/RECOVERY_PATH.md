@@ -195,7 +195,7 @@ keys, шифрования metadata, checkpoint и поддержку EROFS. Н�
 | [crDroid, 08.11](https://github.com/mishaqp/NothingOS-peridot-Public/actions/runs/50596652879/job/156122139039) | user | один ключ, совпал | есть |
 | [PixelOS, 15.11](https://github.com/mishaqp/NothingOS-peridot-Public/actions/runs/50596652879/job/156122139013) | userdebug | среди двух есть совпадение, хранилище отклонено | не обнаружена |
 | [LineageOS, 27.11](https://github.com/mishaqp/NothingOS-peridot-Public/actions/runs/50596652879/job/156122139082) | userdebug | один ключ, совпал, хранилище отклонено | не обнаружена |
-| [Neoteric, 06.12](https://github.com/mishaqp/NothingOS-peridot-Public/actions/runs/50595395132/job/156118182603) | user | один ключ, совпал | не обнаружена |
+| [Neoteric, 06.12](https://github.com/mishaqp/NothingOS-peridot-Public/actions/runs/50596652879/job/156122138830) | user | один ключ, совпал | не обнаружена |
 
 У всех четырёх образов найдены A/B, Boot Control, sideload, adbd и ссылки
 на штатное хранилище. В семи сценариях каждого recovery (шести у Neoteric)
