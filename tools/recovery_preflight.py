@@ -285,16 +285,21 @@ def verify_candidate(archive, base, candidate):
 
 
 def main():
+    from tools.migration import REFERENCES, candidate_check
     a=argparse.ArgumentParser(description=__doc__)
     a.add_argument("base",type=Path)
     a.add_argument("donor_report",type=Path)
     a.add_argument("--out",required=True,type=Path)
     a.add_argument("--candidate", type=Path, help="Local full OTA to check against peridot")
     a.add_argument("--candidate-sha256", help="Expected digest for the local OTA")
+    a.add_argument("--migration-from", choices=REFERENCES,
+                   help="Offline rollback reference for a local candidate (default crdroid-20261108)")
     a.add_argument("--verify-control", action="store_true", help="Exercise preservation on the original OTA itself")
     o=a.parse_args()
     if (o.candidate is None) != (o.candidate_sha256 is None):
         a.error("--candidate and --candidate-sha256 must be supplied together")
+    if o.migration_from and not o.candidate:
+        a.error("--migration-from requires a local candidate")
     if digest(o.donor_report)!=DONOR_REPORT_SHA:
         raise ValueError("donor report SHA mismatch")
     b=inspect_ota(o.base,BASE_SHA)
@@ -318,6 +323,8 @@ def main():
         candidate = inspect_ota(o.candidate, o.candidate_sha256)
         p["preservation"] = verify_candidate(o.candidate, b, candidate)
         p["candidate_signatures"] = verify_ota_signatures(o.candidate, candidate["payload_size"])
+        p["migration"] = candidate_check(o.migration_from or "crdroid-20261108",
+                                         candidate, p["candidate_signatures"])
     o.out.mkdir(parents=True,exist_ok=True)
     (o.out/"base-recovery-ota.json").write_text(json.dumps(b,indent=2)+"\n")
     (o.out/"recovery-partition-plan.json").write_text(json.dumps(p,indent=2)+"\n")
