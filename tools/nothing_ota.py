@@ -67,6 +67,10 @@ if __name__ == "__main__":
     parser.add_argument("archive", type=Path)
     parser.add_argument("--december", action="store_true")
     args = parser.parse_args()
-    result = read_ota(args.archive)
+    try:
+        result = read_ota(args.archive)
+    except Exception as exc:
+        print("::error title=OTA signature inspection::"+type(exc).__name__)
+        raise
     print("::notice title=Nothing delivery evidence::"+json.dumps(result), flush=True)
     check(result, args.december)

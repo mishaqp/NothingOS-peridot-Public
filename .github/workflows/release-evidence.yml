@@ -42,7 +42,12 @@ jobs:
             max_bytes=337734653
             flags=(--december)
           fi
-          curl --disable -fsS --proto '=https' --max-filesize "$max_bytes" --max-time 1800 --retry 2 \
+          curl --disable -fsL --proto '=https' --proto-redir '=https' --max-redirs 5 \
+            --max-filesize "$max_bytes" --max-time 1800 --retry 2 \
+            --write-out '::notice title=OTA transport::status %{http_code} bytes %{size_download} redirects %{num_redirects}\n' \
             "https://android.googleapis.com/packages/ota-api/package/$id.zip" -o "$w/ota.zip"
-          if [ "$RELEASE" = december ]; then test "$(stat -c %s "$w/ota.zip")" = "$max_bytes"; fi
+          if [ "$RELEASE" = december ] && [ "$(stat -c %s "$w/ota.zip")" != "$max_bytes" ]; then
+            echo '::error::OTA length disagrees with public delivery metadata'
+            exit 1
+          fi
           python3 -m tools.nothing_ota "$w/ota.zip" "${flags[@]}"
