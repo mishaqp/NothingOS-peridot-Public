@@ -1,3 +1,5 @@
+import hashlib
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -13,6 +15,32 @@ class IntegrationInputsTests(TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+
+    def test_comparison_ota_cannot_enter_integration(self):
+        with self.assertRaisesRegex(ValueError, "comparison-only"):
+            peridot_pair.stage(self.root/"untrusted", "neoteric")
+        self.assertFalse((self.root/"untrusted").exists())
+
+    def test_hardware_rechecked_for_mixed_files_and_symlinks(self):
+        pins = {}
+        self.assertEqual(len(peridot_pair.CONTROL_PARTS), 14)
+        for name in peridot_pair.CONTROL_PARTS:
+            data = name.encode()
+            (self.root/(name+".img")).write_bytes(data)
+            pins[name] = (len(data), hashlib.sha256(data).hexdigest())
+        key = hashlib.sha256(json.dumps(pins, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        with patch.object(peridot_pair, "CONTROL_SET", key):
+            peridot_pair.verify_control(self.root)
+            vendor = self.root/"vendor.img"
+            original = self.root/"original"
+            vendor.rename(original)
+            vendor.write_bytes(b"vendor".upper())
+            with self.assertRaises(ValueError):
+                peridot_pair.verify_control(self.root)
+            vendor.unlink()
+            vendor.symlink_to(original)
+            with self.assertRaises(ValueError):
+                peridot_pair.verify_control(self.root)
 
     def test_capacity_includes_both_dlkm_and_cannot_approve_snapshots(self):
         for part in peridot_pair.DYNAMIC:

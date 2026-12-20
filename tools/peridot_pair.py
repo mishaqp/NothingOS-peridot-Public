@@ -1,6 +1,7 @@
 """Private compatibility rehearsal for one target and the signed December Asteroids framework."""
 import argparse
 from collections import Counter
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -15,6 +16,25 @@ from tools.peridot_source import notice
 from tools.postinstall import configuration
 from tools.recovery_storage import DYNAMIC, inspect_fstab, vendor_fstab
 
+# Complete AVB input set from the signed crDroid 20261108 payload. This pin
+# protects the experiment inputs, not the disabled AVB flags in the reference.
+CONTROL_PARTS = DYNAMIC | {"boot", "dtbo", "init_boot", "vendor_boot", "recovery", "vbmeta", "vbmeta_system"}
+CONTROL_SET = "7bb01e2992fb2b2f39cbf19d488860b47361aac996b53a3691cc8fd9abb46ebc"
+
+
+def verify_control(base):
+    observed = {}
+    if base.is_symlink() or not base.is_dir():
+        raise ValueError("invalid peridot input directory")
+    for part in sorted(CONTROL_PARTS):
+        image = base/(part+".img")
+        if image.is_symlink() or not image.is_file():
+            raise ValueError("missing peridot control image")
+        observed[part] = (image.stat().st_size, digest(image))
+    data = json.dumps(observed, sort_keys=True, separators=(",", ":")).encode()
+    if hashlib.sha256(data).hexdigest() != CONTROL_SET:
+        raise ValueError("unapproved hardware or mixed peridot inputs")
+
 
 def totals(base, images, limit):
     originals = sum((base/(part+".img")).stat().st_size for part in DYNAMIC - set(policy.FRAMEWORK))
@@ -27,10 +47,13 @@ def totals(base, images, limit):
 
 
 def stage(work, role):
+    if role != "crdroid":
+        raise ValueError("comparison-only control, use tools.peridot_source")
     work.mkdir(mode=0o700)
     base = work/"source"
     base.mkdir()
     meta = peridot_source.source(base, role)
+    verify_control(base)
     peridot_source.prepare_control(base)
     images = work/"asteroids"
     with tempfile.TemporaryDirectory(dir=work) as volumes:
@@ -43,6 +66,8 @@ def stage(work, role):
 def postinstall(work):
     base, images = images_for(work)
     actions = json.loads((work/"postinstall.json").read_text())
+    if actions != {p: {"filesystem": "ext4", "optional": True} for p in ("system", "vendor")}:
+        raise ValueError("changed reference postinstall actions")
     mounts = inspect_fstab(vendor_fstab(base/"vendor.img"))["logical"]
     text = configuration(actions, mounts,
                          {"system": Reader(images/"system.img"), "vendor": Reader(base/"vendor.img")})
@@ -53,9 +78,12 @@ def postinstall(work):
 
 def images_for(work):
     images = work/"asteroids"
+    verify_control(work/"source")
+    if images.is_symlink() or not images.is_dir():
+        raise ValueError("invalid Asteroids input directory")
     for part, sha in FRAMEWORK_HASHES.items():
         path = images/(part+".img")
-        if path.is_symlink() or path.stat().st_size != asteroids.SIZES[part] or digest(path) != sha:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size != asteroids.SIZES[part] or digest(path) != sha:
             raise ValueError("unexpected Asteroids partition")
     return work/"source", images
 
@@ -78,7 +106,12 @@ def strict(work):
     donor = work/"policy"
     for part in policy.FRAMEWORK:
         policy.collect(images/(part+".img"), part, donor)
-    result = pair_policy.build(work, base/"control", donor)
+    # Recollect from the verified images rather than trusting earlier scratch CIL.
+    with tempfile.TemporaryDirectory(dir=work) as fresh:
+        control = Path(fresh)/"control"
+        for part in policy.FRAMEWORK + policy.HARDWARE:
+            policy.collect(base/(part+".img"), part, control)
+        result = pair_policy.build(work, control, donor)
     notice("Strict policy on December donor", result)
     if not result.get("replayed"):
         raise ValueError("strict replay incomplete")
@@ -165,7 +198,7 @@ if __name__ == "__main__":
     checks = {"postinstall": postinstall, "policy": strict, "vintf": stage_vintf, "framework": framework, "abi": abi}
     parser.add_argument("task", choices=["stage", *checks])
     parser.add_argument("work", type=Path)
-    parser.add_argument("--source", choices=["crdroid", "neoteric"])
+    parser.add_argument("--source", choices=["crdroid"])
     args = parser.parse_args()
     if args.work.is_symlink() or args.work.resolve().is_relative_to(Path(__file__).resolve().parents[1]):
         parser.error("use private work outside checkout")

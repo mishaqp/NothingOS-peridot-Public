@@ -1,12 +1,6 @@
 name: Private Android 17 peridot integration
 on:
   workflow_dispatch:
-    inputs:
-      source:
-        description: Signed peridot control for the comparison
-        type: choice
-        options: [crdroid, neoteric]
-        default: crdroid
   push:
     branches: [research/peridot-policy]
     paths: ['.github/workflows/asteroids-integration.yml', 'tools/pair_policy.py', 'tools/peridot_pair.py', 'tools/asteroids.py']
@@ -14,10 +8,6 @@ permissions:
   contents: read
 jobs:
   verify:
-    strategy:
-      fail-fast: false
-      matrix:
-        source: ["${{ inputs.source == 'neoteric' && 'neoteric' || 'crdroid' }}"]
     runs-on: ubuntu-latest
     timeout-minutes: 75
     env:
@@ -48,7 +38,7 @@ jobs:
         id: stage
         run: |
           test "$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')" -ge 26000000
-          python3 -m tools.peridot_pair stage "$RUNNER_TEMP/pair" --source '${{ matrix.source }}'
+          python3 -m tools.peridot_pair stage "$RUNNER_TEMP/pair" --source crdroid
       - name: Check OTA postinstall paths and mount types
         if: always() && steps.stage.outcome == 'success'
         run: python3 -m tools.peridot_pair postinstall "$RUNNER_TEMP/pair"
@@ -69,7 +59,7 @@ jobs:
         if: always() && steps.stage.outcome == 'success'
         run: python3 -m tools.peridot_pair abi "$RUNNER_TEMP/pair"
       - name: Check APK, Java, init and device configuration on the reviewed crDroid inputs
-        if: always() && steps.stage.outcome == 'success' && matrix.source == 'crdroid'
+        if: always() && steps.stage.outcome == 'success'
         run: |
           python3 -m tools.nothing_services "$RUNNER_TEMP/pair/asteroids"
           python3 -m tools.peridot_pair framework "$RUNNER_TEMP/pair"
