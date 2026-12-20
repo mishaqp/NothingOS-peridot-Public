@@ -11,7 +11,7 @@ LIMIT = 32 * 1024 * 1024
 SYSTEM = {"system", "system_ext", "product"}
 IDENT = re.compile(r"[a-zA-Z0-9_.-]{1,128}\Z")
 KEYS = {"pre-device", "post-build", "post-build-incremental", "post-sdk-level",
-        "post-security-patch-level", "ota-type", "pre-build", "post-timestamp"}
+        "post-security-patch-level", "ota-type", "pre-build", "pre-build-incremental", "post-timestamp"}
 
 def varint(data, pos):
     value = 0
@@ -62,6 +62,15 @@ def name(raw):
         raise ValueError("invalid partition identifier")
     return text
 
+def partition_info(raw, role):
+    sizes = values(raw, 1, 0)
+    if len(sizes) > 1:
+        raise ValueError(f"ambiguous {role} partition size")
+    hashes = values(raw, 2, 2)
+    if len(hashes) > 1 or (hashes and len(hashes[0]) != 32):
+        raise ValueError(f"invalid {role} partition SHA-256")
+    return {"size": sizes[0] if sizes else None, "sha256": hashes[0].hex() if hashes else None}
+
 def payload_manifest(stream):
     head = stream.read(24)
     if len(head) != 24:
@@ -74,20 +83,17 @@ def payload_manifest(stream):
         raise ValueError("truncated manifest")
     partitions = {}
     for part in values(data, 13, 2):
-        if len(values(part, 1, 2)) != 1 or len(values(part, 7, 2)) > 1:
-            raise ValueError("ambiguous partition identity or new partition info")
+        old, new = values(part, 6, 2), values(part, 7, 2)
+        if len(values(part, 1, 2)) != 1 or len(old) > 1 or len(new) > 1:
+            raise ValueError("ambiguous partition identity or partition info")
         label = name(one(part, 1, 2, b""))
         if label in partitions:
             raise ValueError("duplicate partition")
-        info = one(part, 7, 2, b"")
-        sizes = values(info, 1, 0)
-        if len(sizes) > 1:
-            raise ValueError("ambiguous new partition size")
-        hashes = values(info, 2, 2)
-        if len(hashes) > 1 or (hashes and len(hashes[0]) != 32):
-            raise ValueError("invalid new partition SHA-256")
-        partitions[label] = {"size": sizes[0] if sizes else None, "has_old_info": bool(values(part, 6, 2)),
-                             "sha256": hashes[0].hex() if hashes else None}
+        info = partition_info(new[0] if new else b"", "new")
+        info["has_old_info"] = bool(old)
+        if old:
+            info["old_info"] = partition_info(old[0], "old")
+        partitions[label] = info
     if not partitions:
         raise ValueError("no partitions in manifest")
     groups = []
@@ -128,6 +134,8 @@ def inspect(path, expected_hash=None):
             for line in raw.decode("utf-8").splitlines():
                 key, sep, val = line.partition("=")
                 if sep and key in KEYS:
+                    if key in metadata:
+                        raise ValueError("duplicate OTA metadata field")
                     metadata[key] = val[:512]
         payloads = [e for e in entries if PurePosixPath(e.filename).name == "payload.bin"]
         if len(payloads) > 1:
